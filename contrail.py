@@ -7,24 +7,40 @@ air_molar_mass = 28.97e-3
 water_molar_mass = 18.0e-3
 universal_gas_constant = 8.314
 
-class fall_simulator:
-    
-    @staticmethod
-    def p_sat_ice(T: float) -> float:
-        return 100.0 * np.exp(-6024.5282 / T + 24.7219 + 0.010613868 * T - 1.3198825E-5 * T * T - 0.49382577 * np.log(T))
-    
-    @staticmethod
-    def p_sat_liq(T: float) -> float:
-        return 100.0 * np.exp(-6096.9385 / T + 16.635794 - 0.02711193 * T + 1.673952e-5 * T * T + 2.433502 * np.log(T))
-    
-    @staticmethod
-    def estimate_dynamic_viscosity(T: float) -> float:
-         return 1.458e-6 * np.power(T, 1.5) / (T + 110.4)
-    
-    @staticmethod
-    def calculate_air_density(T: float, p: float) -> float:
-         return p * air_molar_mass / (T * universal_gas_constant)
+# Useful!
+c0s = -6024.5282
+c1s = 24.7219
+c2s = 0.010613868
+c3s = -1.3198825E-5
+c4s = -0.49382577
+def p_sat_ice(T: float) -> float:
+    #return 100.0 * np.exp(-6024.5282 / T + 24.7219 + 0.010613868 * T - 1.3198825E-5 * T * T - 0.49382577 * np.log(T))
+    return 100.0 * np.exp(c0s/T + c1s + c2s*T + c3s*T*T + c4s*np.log(T))
 
+c0l = -6096.9385
+c1l = 16.635794
+c2l = -0.02711193
+c3l = 1.673952e-5
+c4l = 2.433502
+def p_sat_liq(T: float) -> float:
+    #return 100.0 * np.exp(-6096.9385 / T + 16.635794 - 0.02711193 * T + 1.673952e-5 * T * T + 2.433502 * np.log(T))
+    return 100.0 * np.exp(c0l/T + c1l + c2l*T + c3l*T*T + c4l*np.log(T))
+
+def dp_sat_ice_dt(T: float) -> float:
+    mult = (-1.0 * c0s/(T*T)) + (c4s/T) + c2s + 2.0*c3s*T
+    return p_sat_ice(T) * mult
+
+def dp_sat_liq_dt(T: float) -> float:
+    mult = (-1.0 * c0l/(T*T)) + (c4l/T) + c2l + 2.0*c3l*T
+    return p_sat_liq(T) * mult
+
+def estimate_dynamic_viscosity(T: float) -> float:
+     return 1.458e-6 * np.power(T, 1.5) / (T + 110.4)
+
+def calculate_air_density(T: float, p: float) -> float:
+     return p * air_molar_mass / (T * universal_gas_constant)
+
+class fall_simulator:
     ice_density = 917.0 # kg/m3
     
     def __init__(self,rh_i=1.2,temperature=216.65,pressure=22632.1,dynamic_viscosity=None,engine_number_ei=1.0e14,
@@ -32,10 +48,10 @@ class fall_simulator:
                  initial_depth=100,initial_width=10,air_density=None):
         if dynamic_viscosity is None:
             # 1.43226e-5 in the example
-            dynamic_viscosity = fall_simulator.estimate_dynamic_viscosity(temperature)
+            dynamic_viscosity = estimate_dynamic_viscosity(temperature)
         if air_density is None:
             # 0.3639 in the example
-            air_density = fall_simulator.calculate_air_density(temperature,pressure)
+            air_density = calculate_air_density(temperature,pressure)
         # Default values reflect ISA at 11 km
         self.temperature = temperature # K
         self.air_density = air_density # kg/m3
@@ -59,7 +75,7 @@ class fall_simulator:
         self.ei_h2o = ei_h2o # kg H2O per kg fuel
 
         # Calculate derived quantities
-        self.p_sat = fall_simulator.p_sat_ice(temperature)
+        self.p_sat = p_sat_ice(temperature)
         self.molar_conversion = 28.97/18.0
         self.saturation_specific_humidity = self.p_sat / (self.pressure * self.molar_conversion)
         self.specific_humidity = self.saturation_specific_humidity * self.rel_humidity_over_ice
@@ -105,14 +121,6 @@ class fall_simulator:
         numerator = np.power(time_term + self.r_init,3.0) - self.r_init_cubed
         denominator = self.Cdmdz
         return numerator/denominator
-    
-    def analytical_z_with_bug(self,t):
-        # Unidentified bug somewhere in this one
-        dmdz = self.air_density * (self.specific_humidity - self.saturation_specific_humidity) / (self.dz_boundary * self.particle_number_density)
-        first_bracket = self.g0 * (self.ice_density - self.air_density) * t * dmdz / (9.0 * self.dynamic_viscosity)
-        second_bracket = 1.0 / (np.pi * self.ice_density)
-        numerator = ((1.0/6.0) * np.power(first_bracket,3.0) * np.power(second_bracket,2.0)) - self.initial_mass
-        return numerator / dmdz
     
     def radius_from_z(self,z):
         return np.power(3.0 * (self.initial_mass + self.dmdz * z) / (np.pi * 4.0 * self.ice_density),1.0/3.0)
