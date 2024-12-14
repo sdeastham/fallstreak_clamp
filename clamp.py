@@ -407,16 +407,22 @@ def run_case(p_flight=200.0,shear=2.0e-3):
     bin_edges = np.logspace(-9,-5,n_bins+1)
     hist_data = np.zeros((n_store,n_bins))
     t_stored = []
+    
+    from tqdm import tqdm
 
-    while simulator.t < 3600 * n_hours:
-        #print(f't = {simulator.t:8.1f}')
-        simulator.advance()
-        if simulator.t > next_store:
-            i_store = len(t_stored)
-            t_stored.append(simulator.t)
-            hist_data[i_store,...] = np.histogram(simulator.aerosol.radius,
-                                                 bin_edges,density=False)[0]
-            next_store += dt_store
+    with tqdm(total=n_hours*3600) as pbar:
+        while simulator.t < 3600 * n_hours:
+            #print(f't = {simulator.t:8.1f}')
+            t_prev = simulator.t
+            simulator.advance()
+            t = simulator.t
+            if simulator.t > next_store:
+                i_store = len(t_stored)
+                t_stored.append(simulator.t)
+                hist_data[i_store,...] = np.histogram(simulator.aerosol.radius,
+                                                     bin_edges,density=False)[0]
+                next_store += dt_store
+            pbar.update(int(t-t_prev))
     
     return simulator, bin_edges, hist_data
     #h2o = establish_h2o(met,grid)
