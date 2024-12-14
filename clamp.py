@@ -164,7 +164,7 @@ class met_obj:
     
     def prep_advection(self,dt):
         # Semi-Lagrangian, first-order
-        print('Generating regridders')
+        #print('Generating regridders')
         # Generate regridding matrices
         self.stored_dt = dt
         # We will need one regridder per row
@@ -398,8 +398,27 @@ def run_case(p_flight=200.0,shear=2.0e-3):
     
     simulator = simulator_obj(met,aerosol_pop)
     
+    # Run the simulation
+    dt_store = 300 # Every 5 minutes
+    n_hours = 12
+    next_store = 0
+    n_store = int(np.ceil(n_hours * 3600/ dt_store))
+    n_bins = 100
+    bin_edges = np.logspace(-9,-5,n_bins+1)
+    hist_data = np.zeros((n_store,n_bins))
+    t_stored = []
+
+    while simulator.t < 3600 * n_hours:
+        #print(f't = {simulator.t:8.1f}')
+        simulator.advance()
+        if simulator.t > next_store:
+            i_store = len(t_stored)
+            t_stored.append(simulator.t)
+            hist_data[i_store,...] = np.histogram(simulator.aerosol.radius,
+                                                 bin_edges,density=False)[0]
+            next_store += dt_store
     
-    return simulator
+    return simulator, bin_edges, hist_data
     #h2o = establish_h2o(met,grid)
 
     #resize_grid(met,grid,h2o,[np.min(x_particles),np.max(x_particles)],
