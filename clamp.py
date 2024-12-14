@@ -1,10 +1,15 @@
 import numpy as np
 import os
 import contrail
+import scipy.sparse
+
+# CLAMP
+# Contrail Layer Approximation using Multi-crystal Parcels
 
 R_universal = 8.314 # J/mol/K
 g0 = 9.81 # m/s2
 molar_mass_air = 28.97e-3 # dry, kg/mol
+molar_mass_water = 18.01528e-3 # kg/mol
 avogadro = 6.022e23 # molec/mol
 
 class grid_obj:
@@ -60,6 +65,8 @@ class met_obj:
         self.h2o_molec_density = np.tile(self.h2o_1D[:,None],
                                          (1,self.grid.nx))
         self.shear = shear # m/s/m
+        # Indicate that advection matrices will need to be set up
+        self.stored_dt = None
     
     def set_temperatures(self):
         # T_mid is the temperature at the cell mid-points
@@ -125,10 +132,80 @@ class met_obj:
             T = self.temperature_sample(y)
         return met_obj.estimate_dynamic_viscosity(T)
     
+    @property
+    def air_molec_density_2D(self):
+        return np.tile(self.air_molec_density[:,None],(1,self.grid.nx))
+    
+    @property
+    def p_mid_2D(self):
+        return np.tile(self.p_mid[:,None],(1,self.grid.nx))
+    
+    @property
+    def relative_humidity_ice(self):
+        # As a fraction
+        p_h2o = (self.h2o_molec_density / self.air_molec_density_2D) * self.p_mid_2D
+        return p_h2o / np.tile(self.p_sat_ice[:,None],(1,self.grid.nx))
+    
+    @property
+    def h2o_mass(self):
+        # molec/cm3 -> molec/m3 -> molec -> mol -> kg
+        return (self.h2o_molec_density * 1e6 * self.grid.area / avogadro) * molar_mass_water
+    
+    @property
+    def available_water_mass(self):
+        # Return the mass of water available in each grid cell (i.e. the supersaturation)
+        rhi = self.relative_humidity_ice
+        return (rhi - 1.0) * self.h2o_mass / rhi
+    
     # Helper functions
     @staticmethod
     def estimate_dynamic_viscosity(T: float) -> float:
         return 1.458e-6 * np.power(T, 1.5) / (T + 110.4)
+    
+    def prep_advection(self,dt):
+        # Semi-Lagrangian, first-order
+        print('Generating regridders')
+        # Generate regridding matrices
+        self.stored_dt = dt
+        # We will need one regridder per row
+        regridders = []
+        self.regridders = regridders
+        dx = self.grid.dx
+        nx = self.grid.nx
+        for i_y in range(self.grid.ny):
+            wind_speed = self.shear * self.grid.y_mid[i_y]
+            # How far will we move in one time step, in grid cells?
+            n_travel = wind_speed * dt / dx
+            offset = int(np.floor(n_travel))
+            # Fraction that comes from 
+            rem = n_travel - offset
+            # Set up sparse matrix for this row
+            row = []
+            column = []
+            value = []
+            for to_x in range(nx):
+                # Semi-Lagrangian scheme
+                from_x = np.mod(to_x - offset,nx)
+                if wind_speed > 0:
+                    prev_x = np.mod(from_x+1,nx)
+                else:
+                    prev_x = np.mod(from_x-1,nx)
+                row.append(from_x)
+                column.append(to_x)
+                value.append(1.0 - rem)
+                row.append(prev_x)
+                column.append(to_x)
+                value.append(rem)
+                
+            csr = scipy.sparse.csr_matrix((value,(row,column)),
+                                         shape=(nx,nx))
+            regridders.append(csr)
+    
+    def advect_h2o(self,dt):
+        if self.stored_dt is None or self.stored_dt != dt:
+            self.prep_advection(dt)
+        for i_y in range(self.grid.ny):
+            self.h2o_molec_density[i_y,:] = self.h2o_molec_density[i_y,:] * self.regridders[i_y]
 
 # This would emulate APCEMM - hold off for now
 class aerosol_grid:
@@ -154,18 +231,23 @@ class aerosol:
     def __init__(self,n_crystals,plume_width,plume_depth,n_clusters=1e3,r_init=1.0e-9):
         cluster_size = n_crystals/n_clusters
         n_clusters_int = int(n_clusters)
-        self.n_clusters = n_clusters_int
         self.crystals_per_cluster = cluster_size
+        
+        # These will need to be updated
+        self.n_clusters = n_clusters_int
         self.radius = np.zeros(n_clusters_int) + r_init # 1 nm initial size
         self.x = (np.random.rand(n_clusters_int) - 0.5) * plume_width
         self.y = (np.random.rand(n_clusters_int) - 1.0) * plume_depth
+        
+        # Keep these for future reference
+        self.n_clusters_initial = n_clusters_int
         self.x_init = self.x.copy()
         self.y_init = self.y.copy()
     @property
     def mass(self):
         # mass per CRYSTAL in a cluster
         r = self.radius
-        return self.density * r * r * r * self.__mass_factor
+        return r * r * r * self.__mass_factor
     @property
     def cluster_mass(self):
         # mass per CLUSTER of crystals
@@ -181,15 +263,66 @@ class aerosol:
     
     # Methods
     def settle(self,met,dt):
+        if self.n_clusters <= 0:
+            return
         v = self.calc_fall_speed(met)
         self.y -= v*dt
     
     def advect(self,met,dt):
+        if self.n_clusters <= 0:
+            return
         v = self.y * met.shear
         self.x += v*dt
+        # Also need to advect water vapor (!)
+        met.advect_h2o(dt)
     
     def grow(self,met,dt):
-        return
+        if self.n_clusters <= 0:
+            return
+        # Map the clusters to the grid boxes
+        x_idx = np.floor((self.x - met.grid.x_edge[0])/met.grid.dx).astype(int)
+        y_idx = np.floor((self.y - met.grid.y_edge[0])/met.grid.dy).astype(int)
+        h2o_local = met.available_water_mass
+        water_change = np.zeros(met.grid.shape)
+        old_cluster_mass = self.cluster_mass
+        new_cluster_mass = self.cluster_mass.copy()
+        
+        # We need to see which grid cells are being shared between clusters so that
+        # we don't take up water excessively
+        n_gridded = np.zeros(met.grid.shape)
+        for i_cluster in range(self.n_clusters):
+            n_gridded[y_idx[i_cluster],x_idx[i_cluster]] += 1
+        for i_cluster in range(self.n_clusters):
+            i_y = y_idx[i_cluster]
+            i_x = x_idx[i_cluster]
+            n_local = n_gridded[i_y,i_x]
+            ice_delta = h2o_local[i_y,i_x]/n_local
+            # Make very sure that we don't go negative
+            # We have to change ice_delta rather than
+            previous_mass = old_cluster_mass[i_cluster]
+            if ice_delta < (-1.0 * previous_mass):
+                ice_delta = -1.0 * previous_mass
+                new_cluster_mass[i_cluster] = 0.0
+            else:
+                new_cluster_mass[i_cluster] = old_cluster_mass[i_cluster] + ice_delta
+            # Positive means water went to the cluster, so we take it from the field
+            water_change[i_y,i_x] -= ice_delta
+        # We only really track the radius - mass is just calculated based on radius so
+        # don't need to update that
+        self.radius = np.cbrt((new_cluster_mass/self.crystals_per_cluster)/self.__mass_factor)
+        # Make sure that the water uptake is propagated back to the met field!
+        # Change from kg -> mol -> molec -> molec/m3 -> molec/cm3 (NB: always unit depth)
+        water_change *= avogadro * 1.0e-6 / (molar_mass_water * met.grid.area)
+        met.h2o_molec_density += water_change
+        # Get rid of any particles which have hit a radius of zero
+        self.cull_evaporated()
+    
+    def cull_evaporated(self):
+        live = self.radius > 0.0
+        self.radius = self.radius[live]
+        self.x = self.x[live]
+        self.y = self.y[live]
+        self.n_clusters = len(self.x)
 
 class simulator_obj:
     def __init__(self,met,aerosol_pop):
@@ -201,20 +334,21 @@ class simulator_obj:
     def advance(self,dt=None):
         if dt is None:
             dt = self.dt_default
-        self.aerosol.settle(self.met,dt)
-        self.aerosol.advect(self.met,dt)
-        # Are any of our particles outside the grid boundaries?
-        self.check_grid()
-        self.aerosol.grow(self.met,dt)
+        if self.aerosol.n_clusters > 0:
+            self.aerosol.settle(self.met,dt)
+            self.aerosol.advect(self.met,dt)
+            # Are any of our particles outside the grid boundaries?
+            self.check_grid()
+            self.aerosol.grow(self.met,dt)
         self.t += dt
         
-    def check_grid(self,x_buffer=1.0e3):
+    def check_grid(self,x_buffer=5.0e3):
         # Assume that we are OK in the vertical - only check horizontal
         x = self.aerosol.x
         x_min = np.min(x)
         x_max = np.max(x)
-        expand_right = x_max >= self.met.grid.x_edge[-1]
-        expand_left = x_min <= self.met.grid.x_edge[0]
+        expand_right = x_max >= (self.met.grid.x_edge[-1] - x_buffer)
+        expand_left = x_min <= (self.met.grid.x_edge[0] + x_buffer)
         if not (expand_right or expand_left):
             return
         # If we got here, we have some expanding to do!
@@ -235,11 +369,8 @@ class simulator_obj:
         h2o_new = np.tile(self.met.h2o_1D[:,None],(1,self.met.grid.nx))
         h2o_new[:,n_new:(n_new+old_nx)] = h2o_old.copy()
         self.met.h2o_molec_density = h2o_new.copy()
-    
-def resize_grid(met,grid,h2o,x_range,y_range,x_buffer,y_buffer):
-    # Change grid in place, also changing h2o
-    # Try to accommodate new size reqs
-    return
+        # Reset the advection arrays
+        self.met.stored_dt = None
 
 def run_case(p_flight=200.0,shear=2.0e-3):
     dx = 100 # m
