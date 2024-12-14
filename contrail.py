@@ -6,6 +6,7 @@ import os
 air_molar_mass = 28.97e-3
 water_molar_mass = 18.0e-3
 universal_gas_constant = 8.314
+g0 = 9.81
 
 # Useful!
 c0s = -6024.5282
@@ -13,9 +14,43 @@ c1s = 24.7219
 c2s = 0.010613868
 c3s = -1.3198825E-5
 c4s = -0.49382577
-def p_sat_ice(T: float) -> float:
+def p_sat_ice_sonntag(T: float) -> float:
     #return 100.0 * np.exp(-6024.5282 / T + 24.7219 + 0.010613868 * T - 1.3198825E-5 * T * T - 0.49382577 * np.log(T))
     return 100.0 * np.exp(c0s/T + c1s + c2s*T + c3s*T*T + c4s*np.log(T))
+
+def dp_sat_ice_sonntag_dt(T: float) -> float:
+    mult = (-1.0 * c0s/(T*T)) + (c4s/T) + c2s + 2.0*c3s*T
+    return p_sat_ice(T) * mult
+
+Aw = 611.2
+c0w = 22.46
+c1w = -22.46*273.15
+c2w = 272.62-273.15
+def p_sat_ice_wmo(T: float) -> float:
+    # WMO, 2008
+    # Reproduced in the 2023 edition of Guide to Instruments and Methods of Observation volume 1, annex 4B
+    # https://library.wmo.int/records/item/68695-guide-to-instruments-and-methods-of-observation?language_id=13&back=&offset=
+    # WMO recommends that this should not be used below -60 C; agreement is good with Goff-Gratch down to about 150 K,
+    # but error relative to Sonntag exceeds 1% at 186.6 K. This is about the limit of temperatures at 50 hPa in the
+    # Antarctic polar vortex, so will assume we can go ahead with the WMO formulation for now
+    #return 611.2 * np.exp(22.46 * (T-273.15)/((272.62 - 273.15) + T))
+    return Aw * np.exp((c0w*T + c1w)/(c2w + T)) # Verified
+
+def dp_sat_ice_wmo_dt(T: float) -> float:
+    B = (c0w * T + c1w)/(c2w + T)
+    return (Aw/(c2w + T)) * (c0w - B) * np.exp(B) # Verified versus numerical solution - agreed to within 1e-8%
+
+def p_sat_ice_gg(T: float) -> float:
+    # Goff-Gratch equation, 1984
+    return 100.0 * np.power(10.0,(-9.09718*(273.16/T - 1)-3.56654*np.log10(273.16/ T)
+                   + 0.876793*(1 - T/ 273.16)
+                   + np.log10(6.1071)))
+
+def p_sat_ice(T: float) -> float:
+    return p_sat_ice_wmo(T)
+
+def dp_sat_ice_dt(T: float) -> float:
+    return dp_sat_ice_wmo_dt(T)
 
 c0l = -6096.9385
 c1l = 16.635794
@@ -25,10 +60,6 @@ c4l = 2.433502
 def p_sat_liq(T: float) -> float:
     #return 100.0 * np.exp(-6096.9385 / T + 16.635794 - 0.02711193 * T + 1.673952e-5 * T * T + 2.433502 * np.log(T))
     return 100.0 * np.exp(c0l/T + c1l + c2l*T + c3l*T*T + c4l*np.log(T))
-
-def dp_sat_ice_dt(T: float) -> float:
-    mult = (-1.0 * c0s/(T*T)) + (c4s/T) + c2s + 2.0*c3s*T
-    return p_sat_ice(T) * mult
 
 def dp_sat_liq_dt(T: float) -> float:
     mult = (-1.0 * c0l/(T*T)) + (c4l/T) + c2l + 2.0*c3l*T
@@ -45,7 +76,7 @@ class fall_simulator:
     
     def __init__(self,rh_i=1.2,temperature=216.65,pressure=22632.1,dynamic_viscosity=None,engine_number_ei=1.0e14,
                  fuel_kg_per_second=1.0,true_air_speed=250.0,dz_boundary=0.1,wind_shear=1.0e-3,ei_h2o=1.25,
-                 initial_depth=100,initial_width=10,air_density=None):
+                 initial_depth=100,initial_width=10,air_density=None,layer_depth=1.0,rh_i_below=0.6):
         if dynamic_viscosity is None:
             # 1.43226e-5 in the example
             dynamic_viscosity = estimate_dynamic_viscosity(temperature)
@@ -57,7 +88,6 @@ class fall_simulator:
         self.air_density = air_density # kg/m3
         self.pressure = pressure # Pa
         self.dynamic_viscosity = dynamic_viscosity # Pa.s --> kh/(m.s)
-        self.g0 = 9.81 # m/s2
         self.dz_boundary = dz_boundary
         self.engine_number_ei = engine_number_ei
         self.fuel_kg_per_second = fuel_kg_per_second # From all engines combined
@@ -73,6 +103,8 @@ class fall_simulator:
         self.rel_humidity_over_ice = rh_i
         self.wind_shear = wind_shear # 0.001 to 0.01 s-1 typical (Schumann 2012)
         self.ei_h2o = ei_h2o # kg H2O per kg fuel
+        self.nonissl_rel_humidity_over_ice = rh_i_below
+        self.layer_depth = 1.0e3 * layer_depth
 
         # Calculate derived quantities
         self.p_sat = p_sat_ice(temperature)
@@ -107,7 +139,7 @@ class fall_simulator:
     
     @staticmethod
     def calc_dzdt_r2(ice_density=917.0,air_density=0.3639,dynamic_viscosity=1.43226e-5):
-        return 2.0 * 9.81 * (ice_density - air_density) / (9.0 * dynamic_viscosity)
+        return 2.0 * g0 * (ice_density - air_density) / (9.0 * dynamic_viscosity)
     
     @staticmethod
     def calc_fallspeed(radius):
@@ -150,7 +182,7 @@ class fall_simulator:
         old_mass = self.ice_density * 4.0 * np.pi * radius * radius * radius / 3.0
         new_mass = old_mass + self.dmdz * dz
         new_radius = np.cbrt(3.0 * new_mass / (4.0 * np.pi * self.ice_density))
-        return (x+dx,z+dz, new_radius)
+        return (x+dx, z+dz, new_radius)
     
     # Function is for an OBSTRUCTED (follower) particle
     def integrate_follower(self,t,dt,x,z,radius):
@@ -168,6 +200,148 @@ class fall_simulator:
         # and fresh (no particles have yet passed)
         # Need x as a function of z for the unobstructed particles in order to solve this
         return False
+    
+    def simulate_particle(self,t_end,dt):
+        r = self.r_init
+        t = 0
+        z = 0
+        x = 0
+        n_times = int(np.ceil(t_end/dt)) + 1
+        i_time = 0
+        x_vec = np.zeros(n_times) + np.nan
+        z_vec = np.zeros(n_times) + np.nan
+        t_vec = np.zeros(n_times) + np.nan
+        r_vec = np.zeros(n_times) + np.nan
+        x_vec[0] = x
+        r_vec[0] = r
+        t_vec[0] = t
+        z_vec[0] = z
+        while t < t_end:
+            (x,z,r) = self.integrate(dt,x,z,r)
+            i_time += 1
+            t += dt
+            x_vec[i_time] = x
+            t_vec[i_time] = t
+            r_vec[i_time] = r
+            z_vec[i_time] = z
+        return (t_vec,x_vec,z_vec,r_vec)
+
+class fall_simulator_variable_density:
+    ice_density = 917.0 # kg/m3
+    
+    def __init__(self,rh_i=1.2,cruise_temperature=216.65,cruise_pressure=22632.1,engine_number_ei=1.0e14,
+                 fuel_kg_per_second=1.0,true_air_speed=250.0,dz_boundary=0.1,wind_shear=1.0e-3,ei_h2o=1.25,
+                 initial_depth=100,initial_width=10,lapse_rate=9.8,layer_depth=1.0,rh_i_below=0.6):
+        # Default values reflect ISA at 11 km
+        self.cruise_temperature = cruise_temperature # K
+        self.cruise_pressure = cruise_pressure # Pa
+        self.dz_boundary = dz_boundary
+        self.engine_number_ei = engine_number_ei
+        self.fuel_kg_per_second = fuel_kg_per_second # From all engines combined
+        self.true_air_speed = true_air_speed # m/s
+        self.kg_per_meter = self.fuel_kg_per_second / self.true_air_speed
+        # width: 0,0 is the upper left limit of the contrail initialization
+        self.initial_width = initial_width # m
+        self.initial_depth = initial_depth # m
+        self.initial_area = self.initial_width * self.initial_depth # meters squared
+        self.particles_per_second = self.engine_number_ei * self.fuel_kg_per_second
+        self.initial_number_density = self.particles_per_second / self.initial_area
+        self.particle_number_density = self.initial_number_density * 1.0e-3 # Assume rapid dilution
+        self.issl_rel_humidity_over_ice = rh_i
+        self.wind_shear = wind_shear # 0.001 to 0.01 s-1 typical (Schumann 2012)
+        self.ei_h2o = ei_h2o # kg H2O per kg fuel
+        self.lapse_rate = lapse_rate * 1.0e-3 # Convert from K/km to K/m
+        self.layer_depth = layer_depth * 1.0e3 # Convert from km to m
+        self.nonissl_rel_humidity_over_ice = rh_i_below # RHi outside of the layer
+
+        # Calculate initial and derived quantities
+        initial_air_density = calculate_air_density(cruise_temperature,cruise_pressure)
+        initial_p_sat = p_sat_ice(cruise_temperature)
+        self.molar_conversion = 28.97/18.0
+        initial_saturation_specific_humidity = initial_p_sat / (cruise_pressure * self.molar_conversion)
+        initial_specific_humidity = initial_saturation_specific_humidity * self.issl_rel_humidity_over_ice
+        #r_init = 1.0e-9 # 1 nm
+        #initial_mass = (4.0/3.0) * np.pi * ice_density * r_init * r_init * r_init # kg
+        self.fuel_water_per_second = self.fuel_kg_per_second * self.ei_h2o
+        initial_ambient_water_per_second = self.true_air_speed * self.initial_area * initial_air_density * (initial_specific_humidity - initial_saturation_specific_humidity)
+        initial_water_per_second = self.fuel_water_per_second + initial_ambient_water_per_second
+        self.initial_mass = (initial_water_per_second / self.particles_per_second)
+        self.r_init = np.power(3.0 * self.initial_mass / (4.0 * self.ice_density * np.pi),1.0/3.0)
+        #self.dzdt_r2 = self.calc_dzdt_r2(self.ice_density,self.air_density,self.dynamic_viscosity)
+        #self.dmdz = self.air_density * (self.specific_humidity - self.saturation_specific_humidity) / (self.dz_boundary * self.particle_number_density)
+        self.r_init_cubed = self.r_init * self.r_init * self.r_init # Since we are defining it anyway...
+    
+    def temperature_from_z(self,z):
+        return self.cruise_temperature + self.lapse_rate * z
+    
+    def density_from_z(self,z):
+        temperature = self.temperature_from_z(z)
+        return self.pressure_from_z(z) * air_molar_mass / (universal_gas_constant * temperature)
+        #factor_b = np.power(temperature/self.cruise_temperature,air_molar_mass * g0 / (self.lapse_rate * universal_gas_constant))
+        #return factor_a * factor_b
+    
+    def pressure_from_z(self,z):
+        temperature = self.temperature_from_z(z)
+        factor_b = np.power(temperature/self.cruise_temperature,air_molar_mass * g0 / (self.lapse_rate * universal_gas_constant))
+        return self.cruise_pressure * factor_b
+        
+    @staticmethod
+    def calc_dzdt_r2(air_density,dynamic_viscosity,ice_density=917.0):
+        return 2.0 * g0 * (ice_density - air_density) / (9.0 * dynamic_viscosity)
+    
+    @staticmethod
+    def calc_fallspeed(radius,air_density,dynamic_viscosity):
+        return radius * radius * fall_simulator_variable_density.calc_dzdt_r2(air_density,dynamic_viscosity)
+    
+    # Function is for an UNOBSTRUCTED (frontier) particle
+    def integrate(self,dt,x,z,radius):
+        dx = z*self.wind_shear*dt
+        temperature = self.temperature_from_z(z)
+        pressure = self.pressure_from_z(z)
+        air_density = calculate_air_density(temperature,pressure)
+        dynamic_viscosity = estimate_dynamic_viscosity(temperature)
+        
+        p_sat = p_sat_ice(temperature)
+        saturation_specific_humidity = p_sat / (pressure * self.molar_conversion)
+        if z > self.layer_depth:
+            specific_humidity = saturation_specific_humidity * self.nonissl_rel_humidity_over_ice
+        else:
+            specific_humidity = saturation_specific_humidity * self.issl_rel_humidity_over_ice
+        
+        fall_speed = self.calc_fallspeed(radius,air_density,dynamic_viscosity)
+        #print(fall_speed,radius,air_density,dynamic_viscosity,temperature,pressure)
+        dz = dt * fall_speed
+        old_mass = self.ice_density * 4.0 * np.pi * radius * radius * radius / 3.0
+        dmdz = max(-1*old_mass,(specific_humidity - saturation_specific_humidity) * air_density / (self.particle_number_density * self.dz_boundary))
+        new_mass = old_mass + dmdz * dz
+        new_radius = np.cbrt(3.0 * new_mass / (4.0 * np.pi * self.ice_density))
+        return (x+dx, z+dz, new_radius)
+    
+    def simulate_particle(self,t_end,dt):
+        r = self.r_init
+        t = 0
+        z = 0
+        x = 0
+        n_times = int(np.ceil(t_end/dt)) + 1
+        i_time = 0
+        x_vec = np.zeros(n_times) + np.nan
+        z_vec = np.zeros(n_times) + np.nan
+        t_vec = np.zeros(n_times) + np.nan
+        r_vec = np.zeros(n_times) + np.nan
+        x_vec[0] = x
+        r_vec[0] = r
+        t_vec[0] = t
+        z_vec[0] = z
+        while t < t_end:
+            (x,z,r) = self.integrate(dt,x,z,r)
+            i_time += 1
+            t += dt
+            x_vec[i_time] = x
+            t_vec[i_time] = t
+            r_vec[i_time] = r
+            z_vec[i_time] = z
+        return (t_vec,x_vec,z_vec,r_vec)
+        
 
 def simulate_fallstreak(rh_i=1.2,temperature=216.65,pressure=22632.1,engine_number_ei=1.0e14,fuel_flow_rate=1.0,true_air_speed=250.0,
                         wind_shear=1.0e-3,dz_boundary=0.1):
