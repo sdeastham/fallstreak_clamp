@@ -64,6 +64,7 @@ class met_obj:
         # 2D FIELD
         self.h2o_molec_density = np.tile(self.h2o_1D[:,None],
                                          (1,self.grid.nx))
+        self.h2o_molec_density_background = self.h2o_molec_density.copy()
         self.shear = shear # m/s/m
         # Indicate that advection matrices will need to be set up
         self.stored_dt = None
@@ -280,8 +281,8 @@ class aerosol:
         if self.n_clusters <= 0:
             return
         # Map the clusters to the grid boxes
-        x_idx = np.floor((self.x - met.grid.x_edge[0])/met.grid.dx).astype(int)
-        y_idx = np.floor((self.y - met.grid.y_edge[0])/met.grid.dy).astype(int)
+        x_idx = self.x_idx(met.grid) #np.floor((self.x - met.grid.x_edge[0])/met.grid.dx).astype(int)
+        y_idx = self.y_idx(met.grid) #np.floor((self.y - met.grid.y_edge[0])/met.grid.dy).astype(int)
         h2o_local = met.available_water_mass
         water_change = np.zeros(met.grid.shape)
         old_cluster_mass = self.cluster_mass
@@ -317,19 +318,45 @@ class aerosol:
         # Get rid of any particles which have hit a radius of zero
         self.cull_evaporated()
     
+    # Vectors of the x and y indices corresponding to the current cluster centroid locations
+    def x_idx(self,grid):
+        return np.floor((self.x - grid.x_edge[0])/grid.dx).astype(int)
+    
+    def y_idx(self,grid):
+        return np.floor((self.y - grid.y_edge[0])/grid.dy).astype(int)
+    
     def cull_evaporated(self):
         live = self.radius > 0.0
         self.radius = self.radius[live]
         self.x = self.x[live]
         self.y = self.y[live]
         self.n_clusters = len(self.x)
+        
+    def map_to_iwc(self,grid):
+        # Returns ice water content, gridded, in kg/m3
+        iwc = np.zeros(grid.shape)
+        x_idx = self.x_idx(grid)
+        y_idx = self.y_idx(grid)
+        m_vec = self.cluster_mass
+        for x,y,m in zip(x_idx,y_idx,m_vec):
+            iwc[y,x] += m
+        return iwc/grid.area # kg -> kg/m3
 
 class simulator_obj:
-    def __init__(self,met,aerosol_pop):
+    def __init__(self,met,aerosol_pop,rng_seed=None):
         self.met = met
         self.aerosol = aerosol_pop
         self.t = 0
         self.dt_default = 60.0 # seconds
+        self.rng = np.random.default_rng(rng_seed)
+        
+        # Storing the output
+        self.t_stored = []
+        self.hist_data = None
+        self.bin_edges = None
+        self.iwc_stored = []
+        self.x_stored = []
+        self.rhi_stored = []
     
     def advance(self,dt=None):
         if dt is None:
@@ -342,7 +369,7 @@ class simulator_obj:
             self.aerosol.grow(self.met,dt)
         self.t += dt
     
-    def run_case(self,dt_store=300,n_hours=12,n_bins=100,verbose=True):
+    def run_case(self,dt_store=300,n_hours=12,n_bins=100,verbose=True,store_iwc=True,store_rhi=True):
         try:
             from tqdm import tqdm
         except:
@@ -377,9 +404,14 @@ class simulator_obj:
         # Run the simulation
         next_store = 0
         n_store = int(np.ceil(n_hours * 3600/ dt_store))
-        bin_edges = np.logspace(-9,-5,n_bins+1)
-        hist_data = np.zeros((n_store,n_bins))
-        t_stored = []
+        self.bin_edges = np.logspace(-9,-5,n_bins+1)
+        self.hist_data = np.zeros((n_store,n_bins))
+        if store_iwc:
+            self.iwc_stored = []
+        if store_rhi:
+            self.rhi_stored = []
+        self.x_stored = []
+        self.t_stored = []
 
         with tqdm(total=n_hours*3600,disable=not verbose) as pbar:
             while self.t < 3600 * n_hours:
@@ -387,26 +419,40 @@ class simulator_obj:
                 self.advance()
                 t = self.t
                 if t > next_store:
-                    i_store = len(t_stored)
-                    t_stored.append(t)
-                    hist_data[i_store,...] = np.histogram(self.aerosol.radius,
-                                                         bin_edges,density=False)[0]
+                    i_store = len(self.t_stored)
+                    self.t_stored.append(t)
+                    self.hist_data[i_store,...] = np.histogram(self.aerosol.radius,
+                                                               self.bin_edges,density=False)[0]
+                    if store_iwc:
+                        self.iwc_stored.append(self.aerosol.map_to_iwc(self.met.grid))
+                    if store_rhi:
+                        self.rhi_stored.append(self.met.relative_humidity_ice.copy())
+                    if store_iwc or store_rhi:
+                        self.x_stored.append(self.met.grid.x_edge[0])
                     next_store += dt_store
                 pbar.update(int(t-t_prev))
-
-        return bin_edges, hist_data
         
     def check_grid(self,x_buffer=5.0e3):
         # Assume that we are OK in the vertical - only check horizontal
+        xe = self.met.grid.x_edge
+        # Have any aerosol particles reached the edge?
         x = self.aerosol.x
         x_min = np.min(x)
         x_max = np.max(x)
-        expand_right = x_max >= (self.met.grid.x_edge[-1] - x_buffer)
-        expand_left = x_min <= (self.met.grid.x_edge[0] + x_buffer)
+        # Has any water perturbation reached the edge?
+        rhi_delta = (np.sum(np.abs(self.met.h2o_molec_density - self.met.h2o_molec_density_background),axis=0)>1e10).nonzero()[0]
+        if len(rhi_delta) == 0:
+            rhi_x_max = x_max
+            rhi_x_min = x_min
+        else:
+            rhi_x_max = xe[rhi_delta[-1]+1]
+            rhi_x_min = xe[rhi_delta[0]]
+        expand_right = max(rhi_x_max,x_max) >= xe[-1] - x_buffer
+        expand_left = min(rhi_x_min,x_min) <= xe[0] + x_buffer
         if not (expand_right or expand_left):
             return
         # If we got here, we have some expanding to do!
-        # Fortunately there's only one 2D field
+        # Fortunately there's only one 2D field: water vapour
         h2o_old = self.met.h2o_molec_density.copy()
         x_range = [self.met.grid.x_edge[0],self.met.grid.x_edge[-1]]
         # How many more cells would the buffer be?
@@ -423,15 +469,63 @@ class simulator_obj:
         h2o_new = np.tile(self.met.h2o_1D[:,None],(1,self.met.grid.nx))
         h2o_new[:,n_new:(n_new+old_nx)] = h2o_old.copy()
         self.met.h2o_molec_density = h2o_new.copy()
+        # Regenerate the "background" H2O field
+        self.met.h2o_molec_density_background = np.tile(self.met.h2o_1D[:,None],(1,self.met.grid.nx))
         # Reset the advection arrays
         self.met.stored_dt = None
+        
+    def animate_rhi(self,*args,**kwargs):
+        return self.animate_gridded('RHi',*args,**kwargs)
+    
+    def animate_iwc(self,*args,**kwargs):
+        return self.animate_gridded('IWC',*args,**kwargs)
+    
+    def animate_gridded(self,quantity='IWC',clim=None,cmap=None):
+        import matplotlib.pyplot as plt
+        import matplotlib.animation
+        if quantity.lower() == 'iwc':
+            clim_min = 0
+            data = self.iwc_stored
+            mult = 1.0e-3 # kg/m3 -> g/cm3
+            label = 'IWC, g/cm$^3$'
+        elif quantity.lower() == 'rhi':
+            clim_min = 90
+            data = self.rhi_stored
+            mult = 100.0
+            label = 'RH$_i$, %'
+        f, ax = plt.subplots()
+        #current_data = np.zeros(self.met.grid.shape)
+        # Fill with a default value for columns which aren't yet initialized
+        default_column = data[0][:,0] * mult
+        current_data = np.tile(default_column[:,None],(1,self.met.grid.nx))
+        xe = self.met.grid.x_edge
+        im = ax.pcolormesh(xe,self.met.grid.y_edge,current_data)
+        cb = plt.colorbar(im,ax=ax,orientation='vertical')
+        cb.set_label(label)
+        if clim is None:
+            clim = [clim_min,mult*max([np.max(i) for i in data])]
+        im.set_clim(clim)
+        if cmap is not None:
+            im.set_cmap(cmap)
+        def animate(i):
+            unwrapped_data = data[i]
+            i_first = int((self.x_stored[i] - xe[0])/self.met.grid.dx)
+            n = unwrapped_data.shape[1]
+            current_data[:,i_first:(i_first+n)] = mult*unwrapped_data
+            im.set_array(current_data.ravel())
+            t = self.t_stored[i]
+            n_hours = np.floor(t/3600.0)
+            n_min = np.floor((t - (n_hours*3600.0))/60.0)
+            ax.set_title(f'Time: {n_hours:2.0f}h{n_min:2.0f}m')
+        ani = matplotlib.animation.FuncAnimation(f,animate,frames=len(data))
+        # Write the following two lines to then actually show the animation
+        # from IPython.display import HTML
+        # HTML(ani.to_jshtml())
+        return ani
 
-def setup_case(p_flight=200.0,shear=2.0e-3):
-    dx = 100 # m
-    dy = 10 # m
-    x_range = [-1000,1000]
-    y_range = [-2000,200]
-    layer_depth = 1000.0
+def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_seed=None):
+    x_range = [-1500,1500]
+    y_range = [-1.2 * layer_depth,200]
     plume_width = 100
     plume_depth = 500
     soot_ei = 2.8e14 # particles/kg
@@ -450,4 +544,4 @@ def setup_case(p_flight=200.0,shear=2.0e-3):
     #aerosol_gridded = aerosol_grid(grid,n_crystals,plume_width,plume_depth)
     aerosol_pop = aerosol(n_crystals,plume_width,plume_depth,n_clusters)
     
-    return simulator_obj(met,aerosol_pop)
+    return simulator_obj(met,aerosol_pop,rng_seed=rng_seed)
