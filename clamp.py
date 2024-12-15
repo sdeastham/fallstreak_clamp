@@ -229,7 +229,8 @@ class aerosol_grid:
 class aerosol:
     density = 997.0 # kg/m3
     __mass_factor = density * np.pi * 4.0 / 3.0
-    def __init__(self,n_crystals,plume_width,plume_depth,n_clusters=1e3,r_init=1.0e-9,diffusion_limited=False):
+    def __init__(self,n_crystals,plume_width,plume_depth,n_clusters=1e3,r_init=1.0e-9,
+                 diffusion_limited=True,use_predictor_corrector_for_growth=True):
         cluster_size = n_crystals/n_clusters
         n_clusters_int = int(n_clusters)
         self.crystals_per_cluster = cluster_size
@@ -245,6 +246,7 @@ class aerosol:
         self.x_init = self.x.copy()
         self.y_init = self.y.copy()
         self.diffusion_limited = diffusion_limited
+        self.pc_growth = use_predictor_corrector_for_growth
         
     @property
     def mass(self):
@@ -279,10 +281,84 @@ class aerosol:
         # Also need to advect water vapor (!)
         met.advect_h2o(dt)
     
+    @staticmethod
+    def compute_water_change(met,old_cluster_mass,water_uptake,y_idx,x_idx):
+        water_change = np.zeros(met.grid.shape)
+        new_cluster_mass = old_cluster_mass.copy()
+        n_clusters = new_cluster_mass.size
+        for i_cluster in range(n_clusters):
+            i_y = y_idx[i_cluster]
+            i_x = x_idx[i_cluster]
+            ice_delta = water_uptake[i_cluster] 
+            
+            # Make very sure that we don't go negative
+            # We have to change ice_delta rather than
+            previous_mass = old_cluster_mass[i_cluster]
+            if ice_delta < (-1.0 * previous_mass):
+                ice_delta = -1.0 * previous_mass
+                new_cluster_mass[i_cluster] = 0.0
+            else:
+                new_cluster_mass[i_cluster] = old_cluster_mass[i_cluster] + ice_delta
+            # Positive means water went to the cluster, so we take it from the field
+            water_change[i_y,i_x] -= ice_delta
+        # New water mass by cluster, change in gridded water mass (both in kg)
+        return new_cluster_mass, water_change
+    
     def grow(self,met,dt):
         if self.n_clusters <= 0:
             return
-        diffusion_limited = self.diffusion_limited
+        if not self.diffusion_limited:
+            self.grow_unlimited(met,dt)
+            return
+        
+        # Map the clusters to the grid boxes
+        x_idx = self.x_idx(met.grid) #np.floor((self.x - met.grid.x_edge[0])/met.grid.dx).astype(int)
+        y_idx = self.y_idx(met.grid) #np.floor((self.y - met.grid.y_edge[0])/met.grid.dy).astype(int)
+        cluster_mass0 = self.cluster_mass
+        
+        # Use RHi from the met data
+        h2o0 = met.h2o_mass.copy() # kg of water in each cell before uptake
+        rhi0 = met.relative_humidity_ice.copy() # RHi as a fraction before uptake
+        water_uptake0 = self.diffusion_limited_growth(met,rhi_gridded=rhi0,radius=self.radius) * dt * self.crystals_per_cluster
+        inter_cluster_mass, water_change1 = self.compute_water_change(met,cluster_mass0,water_uptake0,y_idx,x_idx)
+        
+        if self.pc_growth:
+            # Get the end-of-step RHi based on forward Euler only
+            h2o1 = h2o0 + water_change1
+            rhi1 = rhi0 * (h2o1/h2o0)
+
+            # Recompute uptake rates based on the end-of-step RHi
+            inter_radius = np.cbrt((inter_cluster_mass/self.crystals_per_cluster)/self.__mass_factor)
+            water_uptake1 = self.diffusion_limited_growth(met,rhi_gridded=rhi1,radius=inter_radius) * dt * self.crystals_per_cluster
+            
+            #import matplotlib.pyplot as plt
+            #f, ax = plt.subplots()
+            #ax.scatter(self.radius,inter_radius)
+            #raise ValueError(1)
+
+            # Now use the mean
+            water_uptake = (water_uptake1 + water_uptake0) * 0.5
+            new_cluster_mass, water_change = self.compute_water_change(met,cluster_mass0,water_uptake,y_idx,x_idx)
+        else:
+            # Don't use predictor corrector
+            water_change = water_change1
+            new_cluster_mass = inter_cluster_mass
+
+        water_change *= avogadro * 1.0e-6 / (molar_mass_water * met.grid.area)
+        
+        # We only really track the radius - mass is just calculated based on radius so
+        # don't need to update that
+        self.radius = np.cbrt((new_cluster_mass/self.crystals_per_cluster)/self.__mass_factor)
+        # Make sure that the water uptake is propagated back to the met field!
+        # Change from kg -> mol -> molec -> molec/m3 -> molec/cm3 (NB: always unit depth)
+        met.h2o_molec_density += water_change
+        # Get rid of any particles which have hit a radius of zero
+        self.cull_evaporated()
+    
+    def grow_unlimited(self,met,dt):
+        if self.n_clusters <= 0:
+            return
+        
         # Map the clusters to the grid boxes
         x_idx = self.x_idx(met.grid) #np.floor((self.x - met.grid.x_edge[0])/met.grid.dx).astype(int)
         y_idx = self.y_idx(met.grid) #np.floor((self.y - met.grid.y_edge[0])/met.grid.dy).astype(int)
@@ -291,28 +367,18 @@ class aerosol:
         old_cluster_mass = self.cluster_mass
         new_cluster_mass = self.cluster_mass.copy()
         
-        if diffusion_limited:
-            # This will be an over-estimate - we could try RK4 or at least predictor-corrector
-            # Otherwise we always have too much water vapour taken up (because we use the
-            # RHi at the start of the step for all crystals)
-            water_uptake = self.diffusion_limited_growth(met) * dt * self.crystals_per_cluster
-            #print(water_uptake)
-        else:
-            # We need to see which grid cells are being shared between clusters so that
-            # available water is shared
-            n_gridded = np.zeros(met.grid.shape)
-            for i_cluster in range(self.n_clusters):
-                n_gridded[y_idx[i_cluster],x_idx[i_cluster]] += 1
+        # We need to see which grid cells are being shared between clusters so that
+        # available water is shared
+        n_gridded = np.zeros(met.grid.shape)
+        for i_cluster in range(self.n_clusters):
+            n_gridded[y_idx[i_cluster],x_idx[i_cluster]] += 1
             
         for i_cluster in range(self.n_clusters):
             i_y = y_idx[i_cluster]
             i_x = x_idx[i_cluster]
             
-            if diffusion_limited:
-                ice_delta = water_uptake[i_cluster] 
-            else:
-                n_local = n_gridded[i_y,i_x]
-                ice_delta = h2o_local[i_y,i_x]/n_local
+            n_local = n_gridded[i_y,i_x]
+            ice_delta = h2o_local[i_y,i_x]/n_local
             
             # Make very sure that we don't go negative
             # We have to change ice_delta rather than
@@ -334,10 +400,12 @@ class aerosol:
         # Get rid of any particles which have hit a radius of zero
         self.cull_evaporated()
     
-    def diffusion_limited_growth(self,met,alpha=0.5):
+    def diffusion_limited_growth(self,met,alpha=0.5,rhi_gridded=None,radius=None):
         # Total kg of ice taken up by each particle
         R_water = R_universal / molar_mass_water
-        capacitance = self.radius
+        if radius is None:
+            radius = self.radius
+        capacitance = radius
         T = met.temperature_sample(self.y)
         T_C = T-273.15
         # Thermal conductivity of air
@@ -351,7 +419,9 @@ class aerosol:
         fdi = R_water * T / (h2o_diffusivity * e_sat)
         Ls = self.latent_heat_sublimation(T)
         fki = (Ls/(K*T)) * ((Ls/(R_water*T))-1.0)
-        supersaturation_grid = met.relative_humidity_ice - 1.0 # fraction
+        if rhi_gridded is None:
+            rhi_gridded = met.relative_humidity_ice
+        supersaturation_grid = rhi_gridded - 1.0 # fraction
         supersaturation = np.zeros(T.size)
         for i in range(T.size):
             supersaturation[i] = supersaturation_grid[y_idx[i],x_idx[i]]
@@ -572,7 +642,8 @@ class simulator_obj:
         return ani
 
 def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_seed=None,
-               diffusion_limited=True,n_crystal_clusters: int=int(1e3),
+               diffusion_limited=True,use_predictor_corrector_for_growth=True,
+               n_crystal_clusters: int=int(1e3),r_init: float=1.0e-8,
               time_step: float=300.0):
     x_range = [-1500,1500]
     y_range = [-1.2 * layer_depth,200]
@@ -592,5 +663,6 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
                   shear=shear)
     # APCEMM equivalent
     #aerosol_gridded = aerosol_grid(grid,n_crystals,plume_width,plume_depth)
-    aerosol_pop = aerosol(n_crystals,plume_width,plume_depth,n_clusters,diffusion_limited=diffusion_limited)
+    aerosol_pop = aerosol(n_crystals,plume_width,plume_depth,n_clusters,diffusion_limited=diffusion_limited,
+                         use_predictor_corrector_for_growth=use_predictor_corrector_for_growth,r_init=r_init)
     return simulator_obj(met,aerosol_pop,rng_seed=rng_seed,dt_default=time_step)
