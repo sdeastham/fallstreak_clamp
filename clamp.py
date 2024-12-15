@@ -520,7 +520,7 @@ class simulator_obj:
         # Run the simulation
         next_store = 0
         n_store = int(np.ceil(n_hours * 3600/ dt_store))
-        self.bin_edges = np.logspace(-9,-5,n_bins+1)
+        self.bin_edges = np.logspace(-9,-4,n_bins+1)
         self.hist_data = np.zeros((n_store,n_bins))
         if store_iwc:
             self.iwc_stored = []
@@ -548,6 +548,11 @@ class simulator_obj:
                         self.x_stored.append(self.met.grid.x_edge[0])
                     self.mass_stored.append(np.sum(self.aerosol.cluster_mass)) # kg ice/m
                     next_store += dt_store
+                # Halt the simulation if no crystal clusters remain
+                if self.aerosol.n_clusters == 0:
+                    self.hist_data = self.hist_data[:len(self.t_stored),:]
+                    pbar.update(int(n_hours*3600-t_prev))
+                    break
                 pbar.update(int(t-t_prev))
         
     def check_grid(self,x_buffer=5.0e3):
@@ -598,7 +603,7 @@ class simulator_obj:
     def animate_iwc(self,*args,**kwargs):
         return self.animate_gridded('IWC',*args,**kwargs)
     
-    def animate_gridded(self,quantity='IWC',clim=None,cmap=None):
+    def animate_gridded(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None):
         import matplotlib.pyplot as plt
         import matplotlib.animation
         if quantity.lower() == 'iwc':
@@ -623,6 +628,10 @@ class simulator_obj:
         if clim is None:
             clim = [clim_min,mult*max([np.max(i) for i in data])]
         im.set_clim(clim)
+        if xlim is not None:
+            ax.set_xlim(xlim)
+        if ylim is not None:
+            ax.set_ylim(ylim)
         if cmap is not None:
             im.set_cmap(cmap)
         def animate(i):
@@ -639,17 +648,18 @@ class simulator_obj:
         # Write the following two lines to then actually show the animation
         # from IPython.display import HTML
         # HTML(ani.to_jshtml())
+        plt.close(f)
         return ani
 
 def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_seed=None,
                diffusion_limited=True,use_predictor_corrector_for_growth=True,
-               n_crystal_clusters: int=int(1e3),r_init: float=1.0e-8,
+               n_crystal_clusters: int=int(1e3),r_init: float=1.0e-9,
                time_step: float=300.0, reference_temperature: float=200.0,
-               layer_rhi: float=110.0):
+               layer_rhi: float=110.0, subsat_rhi: float=40.0,
+               soot_ei: float=2.8e14,
+               plume_depth: float=300, plume_width: float=100):
     x_range = [-1500,1500]
-    y_range = [-1.2 * layer_depth,200]
-    plume_width = 100
-    plume_depth = 500
+    y_range = [min(-1.2 * layer_depth,-1*(500+layer_depth)),200]
     soot_ei = 2.8e14 # particles/kg
     flight_velocity = 250.0 # m/s
     fuel_rate = 3.0 # kg/s
@@ -660,7 +670,7 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
     grid = grid_obj(x_range,dx,y_range,dy)
     # From here on out, let the met object handle the grid
     met = met_obj(grid,p_ref=p_flight,T_ref=reference_temperature,lapse=-9.8,
-                  layer_depth=layer_depth,layer_rhi=layer_rhi,subsat_rhi=40,
+                  layer_depth=layer_depth,layer_rhi=layer_rhi,subsat_rhi=subsat_rhi,
                   shear=shear)
     # APCEMM equivalent
     #aerosol_gridded = aerosol_grid(grid,n_crystals,plume_width,plume_depth)
