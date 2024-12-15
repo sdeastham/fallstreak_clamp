@@ -55,12 +55,12 @@ class met_obj:
         # Get the water vapor saturation pressure in each grid cell
         self.p_sat_ice = contrail.p_sat_ice(self.T_mean)
         # Very crude approach to p_h2o
-        p_h2o = self.p_sat_ice * np.where(self.grid.y_mid>(-1.0*layer_depth),
-                                          layer_rhi,subsat_rhi)
+        p_h2o_Pa = self.p_sat_ice * np.where(self.grid.y_mid>(-1.0*layer_depth),
+                                             layer_rhi,subsat_rhi)
         p_mid_Pa = self.p_mid * 1.0e2
         # Store a copy of the vertical profile so that we can expand the grid
         # without recalculating everything
-        self.h2o_1D = self.air_molec_density*p_h2o/p_mid_Pa
+        self.h2o_1D = self.air_molec_density*p_h2o_Pa/p_mid_Pa
         # 2D FIELD
         self.h2o_molec_density = np.tile(self.h2o_1D[:,None],
                                          (1,self.grid.nx))
@@ -229,7 +229,7 @@ class aerosol_grid:
 class aerosol:
     density = 997.0 # kg/m3
     __mass_factor = density * np.pi * 4.0 / 3.0
-    def __init__(self,n_crystals,plume_width,plume_depth,n_clusters=1e3,r_init=1.0e-9):
+    def __init__(self,n_crystals,plume_width,plume_depth,n_clusters=1e3,r_init=1.0e-9,diffusion_limited=False):
         cluster_size = n_crystals/n_clusters
         n_clusters_int = int(n_clusters)
         self.crystals_per_cluster = cluster_size
@@ -244,6 +244,8 @@ class aerosol:
         self.n_clusters_initial = n_clusters_int
         self.x_init = self.x.copy()
         self.y_init = self.y.copy()
+        self.diffusion_limited = diffusion_limited
+        
     @property
     def mass(self):
         # mass per CRYSTAL in a cluster
@@ -280,6 +282,7 @@ class aerosol:
     def grow(self,met,dt):
         if self.n_clusters <= 0:
             return
+        diffusion_limited = self.diffusion_limited
         # Map the clusters to the grid boxes
         x_idx = self.x_idx(met.grid) #np.floor((self.x - met.grid.x_edge[0])/met.grid.dx).astype(int)
         y_idx = self.y_idx(met.grid) #np.floor((self.y - met.grid.y_edge[0])/met.grid.dy).astype(int)
@@ -288,16 +291,29 @@ class aerosol:
         old_cluster_mass = self.cluster_mass
         new_cluster_mass = self.cluster_mass.copy()
         
-        # We need to see which grid cells are being shared between clusters so that
-        # we don't take up water excessively
-        n_gridded = np.zeros(met.grid.shape)
-        for i_cluster in range(self.n_clusters):
-            n_gridded[y_idx[i_cluster],x_idx[i_cluster]] += 1
+        if diffusion_limited:
+            # This will be an over-estimate - we could try RK4 or at least predictor-corrector
+            # Otherwise we always have too much water vapour taken up (because we use the
+            # RHi at the start of the step for all crystals)
+            water_uptake = self.diffusion_limited_growth(met) * dt * self.crystals_per_cluster
+            #print(water_uptake)
+        else:
+            # We need to see which grid cells are being shared between clusters so that
+            # available water is shared
+            n_gridded = np.zeros(met.grid.shape)
+            for i_cluster in range(self.n_clusters):
+                n_gridded[y_idx[i_cluster],x_idx[i_cluster]] += 1
+            
         for i_cluster in range(self.n_clusters):
             i_y = y_idx[i_cluster]
             i_x = x_idx[i_cluster]
-            n_local = n_gridded[i_y,i_x]
-            ice_delta = h2o_local[i_y,i_x]/n_local
+            
+            if diffusion_limited:
+                ice_delta = water_uptake[i_cluster] 
+            else:
+                n_local = n_gridded[i_y,i_x]
+                ice_delta = h2o_local[i_y,i_x]/n_local
+            
             # Make very sure that we don't go negative
             # We have to change ice_delta rather than
             previous_mass = old_cluster_mass[i_cluster]
@@ -317,6 +333,36 @@ class aerosol:
         met.h2o_molec_density += water_change
         # Get rid of any particles which have hit a radius of zero
         self.cull_evaporated()
+    
+    def diffusion_limited_growth(self,met,alpha=0.5):
+        # Total kg of ice taken up by each particle
+        R_water = R_universal / molar_mass_water
+        capacitance = self.radius
+        T = met.temperature_sample(self.y)
+        T_C = T-273.15
+        # Thermal conductivity of air
+        K = 2.4058e-2 * (1.0 + 0.00317*T_C - 2.1e-6*T_C*T_C)
+        # Using Pruppacher and Klett 1997, with p0 = 1e5 Pa = 1e3 hPa
+        h2o_diffusivity = 0.211 * (met.pressure_sample(self.y)/1e3) * np.power(T/273.15,1.94)
+        y_idx = self.y_idx(met.grid)
+        x_idx = self.x_idx(met.grid)
+        e_sat = met.p_sat_ice[y_idx] # Only varies with altitude; is in Pa, not hPa (!)
+        # Lohmann, Lüönd, and Mahrt eq 8.11 (2022 edition)
+        fdi = R_water * T / (h2o_diffusivity * e_sat)
+        Ls = self.latent_heat_sublimation(T)
+        fki = (Ls/(K*T)) * ((Ls/(R_water*T))-1.0)
+        supersaturation_grid = met.relative_humidity_ice - 1.0 # fraction
+        supersaturation = np.zeros(T.size)
+        for i in range(T.size):
+            supersaturation[i] = supersaturation_grid[y_idx[i],x_idx[i]]
+        return alpha * 4.0 * np.pi * capacitance * supersaturation / (fki + fdi)
+    
+    @staticmethod
+    def latent_heat_sublimation(T):
+        #Ls0 = 2.834e6 # Ls at 273.15 K
+        molar_mass_water_murphy = 18.015e-3 # Use their exact value for consistency
+        exp_factor = T*T/(123.75*123.75)*-1
+        return (46782.5 + 35.8925*T - 0.07414*T*T + 541.5*np.exp(exp_factor))/molar_mass_water_murphy
     
     # Vectors of the x and y indices corresponding to the current cluster centroid locations
     def x_idx(self,grid):
@@ -343,11 +389,11 @@ class aerosol:
         return iwc/grid.area # kg -> kg/m3
 
 class simulator_obj:
-    def __init__(self,met,aerosol_pop,rng_seed=None):
+    def __init__(self,met,aerosol_pop,rng_seed=None,dt_default=60.0):
         self.met = met
         self.aerosol = aerosol_pop
         self.t = 0
-        self.dt_default = 60.0 # seconds
+        self.dt_default = dt_default # seconds
         self.rng = np.random.default_rng(rng_seed)
         
         # Storing the output
@@ -412,6 +458,7 @@ class simulator_obj:
             self.rhi_stored = []
         self.x_stored = []
         self.t_stored = []
+        self.mass_stored = []
 
         with tqdm(total=n_hours*3600,disable=not verbose) as pbar:
             while self.t < 3600 * n_hours:
@@ -429,6 +476,7 @@ class simulator_obj:
                         self.rhi_stored.append(self.met.relative_humidity_ice.copy())
                     if store_iwc or store_rhi:
                         self.x_stored.append(self.met.grid.x_edge[0])
+                    self.mass_stored.append(np.sum(self.aerosol.cluster_mass)) # kg ice/m
                     next_store += dt_store
                 pbar.update(int(t-t_prev))
         
@@ -523,7 +571,9 @@ class simulator_obj:
         # HTML(ani.to_jshtml())
         return ani
 
-def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_seed=None):
+def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_seed=None,
+               diffusion_limited=True,n_crystal_clusters: int=int(1e3),
+              time_step: float=300.0):
     x_range = [-1500,1500]
     y_range = [-1.2 * layer_depth,200]
     plume_width = 100
@@ -533,7 +583,7 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
     fuel_rate = 3.0 # kg/s
     loss_factor = 0.0 # Loss due to vortex sinking
     n_crystals = soot_ei * (1.0-loss_factor) * fuel_rate / flight_velocity # crystals/m
-    n_clusters = int(1e3) # Number of crystal clusters to track
+    n_clusters = int(n_crystal_clusters) # Number of crystal clusters to track
 
     grid = grid_obj(x_range,dx,y_range,dy)
     # From here on out, let the met object handle the grid
@@ -542,6 +592,5 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
                   shear=shear)
     # APCEMM equivalent
     #aerosol_gridded = aerosol_grid(grid,n_crystals,plume_width,plume_depth)
-    aerosol_pop = aerosol(n_crystals,plume_width,plume_depth,n_clusters)
-    
-    return simulator_obj(met,aerosol_pop,rng_seed=rng_seed)
+    aerosol_pop = aerosol(n_crystals,plume_width,plume_depth,n_clusters,diffusion_limited=diffusion_limited)
+    return simulator_obj(met,aerosol_pop,rng_seed=rng_seed,dt_default=time_step)
