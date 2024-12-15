@@ -341,6 +341,60 @@ class simulator_obj:
             self.check_grid()
             self.aerosol.grow(self.met,dt)
         self.t += dt
+    
+    def run_case(self,dt_store=300,n_hours=12,n_bins=100,verbose=True):
+        try:
+            from tqdm import tqdm
+        except:
+            # Implement a simple progress indicator
+            from time import time
+            class tqdm:
+                def __init__(self,total,disable=False):
+                    self.total = total
+                    self.progress = 0
+                    self.update_pcg_freq = 10.0
+                    self.next_update_pcg = self.update_pcg_freq
+                    self.verbose = not disable
+                def __enter__(self):
+                    if self.verbose:
+                        print('Beginning simulation')
+                    self.t = time()
+                    self.n_last_update = 0
+                    return self
+                def update(self,n):
+                    self.progress += n
+                    if self.verbose and (100.0*self.progress/self.total) >= self.next_update_pcg:
+                        self.t_last = self.t
+                        self.t = time()
+                        t_per_iter = (self.t - self.t_last)/(self.progress - self.n_last_update)
+                        self.n_last_update = self.progress
+                        self.next_update_pcg += self.update_pcg_freq
+                        print(f' --> {self.progress/self.total:10.2%} complete ({t_per_iter:10.6f} s per iter)')
+                def __exit__(self,exception_type,exception_value,exception_traceback):
+                    if self.verbose:
+                        print('Simulation complete.')
+                
+        # Run the simulation
+        next_store = 0
+        n_store = int(np.ceil(n_hours * 3600/ dt_store))
+        bin_edges = np.logspace(-9,-5,n_bins+1)
+        hist_data = np.zeros((n_store,n_bins))
+        t_stored = []
+
+        with tqdm(total=n_hours*3600,disable=not verbose) as pbar:
+            while self.t < 3600 * n_hours:
+                t_prev = self.t
+                self.advance()
+                t = self.t
+                if t > next_store:
+                    i_store = len(t_stored)
+                    t_stored.append(t)
+                    hist_data[i_store,...] = np.histogram(self.aerosol.radius,
+                                                         bin_edges,density=False)[0]
+                    next_store += dt_store
+                pbar.update(int(t-t_prev))
+
+        return bin_edges, hist_data
         
     def check_grid(self,x_buffer=5.0e3):
         # Assume that we are OK in the vertical - only check horizontal
@@ -372,7 +426,7 @@ class simulator_obj:
         # Reset the advection arrays
         self.met.stored_dt = None
 
-def run_case(p_flight=200.0,shear=2.0e-3):
+def setup_case(p_flight=200.0,shear=2.0e-3):
     dx = 100 # m
     dy = 10 # m
     x_range = [-1000,1000]
@@ -396,36 +450,4 @@ def run_case(p_flight=200.0,shear=2.0e-3):
     #aerosol_gridded = aerosol_grid(grid,n_crystals,plume_width,plume_depth)
     aerosol_pop = aerosol(n_crystals,plume_width,plume_depth,n_clusters)
     
-    simulator = simulator_obj(met,aerosol_pop)
-    
-    # Run the simulation
-    dt_store = 300 # Every 5 minutes
-    n_hours = 12
-    next_store = 0
-    n_store = int(np.ceil(n_hours * 3600/ dt_store))
-    n_bins = 100
-    bin_edges = np.logspace(-9,-5,n_bins+1)
-    hist_data = np.zeros((n_store,n_bins))
-    t_stored = []
-    
-    from tqdm import tqdm
-
-    with tqdm(total=n_hours*3600) as pbar:
-        while simulator.t < 3600 * n_hours:
-            #print(f't = {simulator.t:8.1f}')
-            t_prev = simulator.t
-            simulator.advance()
-            t = simulator.t
-            if simulator.t > next_store:
-                i_store = len(t_stored)
-                t_stored.append(simulator.t)
-                hist_data[i_store,...] = np.histogram(simulator.aerosol.radius,
-                                                     bin_edges,density=False)[0]
-                next_store += dt_store
-            pbar.update(int(t-t_prev))
-    
-    return simulator, bin_edges, hist_data
-    #h2o = establish_h2o(met,grid)
-
-    #resize_grid(met,grid,h2o,[np.min(x_particles),np.max(x_particles)],
-    #            [np.min(y_particles),np.max(y_particles)],1000,500)
+    return simulator_obj(met,aerosol_pop)
