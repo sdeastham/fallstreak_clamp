@@ -408,10 +408,10 @@ class aerosol:
         capacitance = radius
         T = met.temperature_sample(self.y)
         T_C = T-273.15
-        # Thermal conductivity of air
+        # Thermal conductivity of air, W/m/K
         K = 2.4058e-2 * (1.0 + 0.00317*T_C - 2.1e-6*T_C*T_C)
         # Using Pruppacher and Klett 1997, with p0 = 1e5 Pa = 1e3 hPa
-        h2o_diffusivity = 0.211 * (met.pressure_sample(self.y)/1e3) * np.power(T/273.15,1.94)
+        h2o_diffusivity = 1.0e-4 * 0.211 * (1e3/met.pressure_sample(self.y)) * np.power(T/273.15,1.94) #cm2/s -> m2/s
         y_idx = self.y_idx(met.grid)
         x_idx = self.x_idx(met.grid)
         e_sat = met.p_sat_ice[y_idx] # Only varies with altitude; is in Pa, not hPa (!)
@@ -644,7 +644,8 @@ class simulator_obj:
 def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_seed=None,
                diffusion_limited=True,use_predictor_corrector_for_growth=True,
                n_crystal_clusters: int=int(1e3),r_init: float=1.0e-8,
-              time_step: float=300.0):
+               time_step: float=300.0, reference_temperature: float=200.0,
+               layer_rhi: float=110.0):
     x_range = [-1500,1500]
     y_range = [-1.2 * layer_depth,200]
     plume_width = 100
@@ -658,8 +659,8 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
 
     grid = grid_obj(x_range,dx,y_range,dy)
     # From here on out, let the met object handle the grid
-    met = met_obj(grid,p_ref=p_flight,T_ref=200.0,lapse=-9.8,
-                  layer_depth=layer_depth,layer_rhi=110,subsat_rhi=40,
+    met = met_obj(grid,p_ref=p_flight,T_ref=reference_temperature,lapse=-9.8,
+                  layer_depth=layer_depth,layer_rhi=layer_rhi,subsat_rhi=40,
                   shear=shear)
     # APCEMM equivalent
     #aerosol_gridded = aerosol_grid(grid,n_crystals,plume_width,plume_depth)
