@@ -681,7 +681,8 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
                time_step: float=300.0, reference_temperature: float=200.0,
                layer_rhi: float=110.0, subsat_rhi: float=40.0,
                soot_ei: float=2.8e14, lapse_rate: float=-9.8,
-               plume_depth: float=300, plume_width: float=100):
+               plume_depth: float=300, plume_width: float=100,
+               share_initial_water: bool=True):
     x_range = [-1500,1500]
     y_range = [min(-1.2 * layer_depth,-1*(500+layer_depth)),200]
     #soot_ei = 2.8e14 # particles/kg
@@ -698,4 +699,7 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
                   shear=shear)
     aerosol_pop = aerosol(n_crystals,plume_width,plume_depth,n_clusters,diffusion_limited=diffusion_limited,
                          use_predictor_corrector_for_growth=use_predictor_corrector_for_growth,r_init=r_init)
+    # Force all available water to be taken up by just simulating a full hour of growth
+    if share_initial_water:
+        aerosol_pop.grow(met,3600.0)
     return simulator_obj(met,aerosol_pop,rng_seed=rng_seed,dt_default=time_step)
