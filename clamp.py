@@ -53,10 +53,10 @@ class met_obj:
         self.set_temperatures()
         self.set_densities() # creates air mass and number densities per grid cell in kg/m3 and molec/cm3 respectively
         # Get the water vapor saturation pressure in each grid cell
-        self.p_sat_ice = contrail.p_sat_ice(self.T_mean)
+        self.p_sat_ice = contrail.p_sat_ice(self.T_mean) # Pa
         # Very crude approach to p_h2o
         p_h2o_Pa = self.p_sat_ice * np.where(self.grid.y_mid>(-1.0*layer_depth),
-                                             layer_rhi,subsat_rhi)
+                                             layer_rhi/100.0,subsat_rhi/100.0)
         p_mid_Pa = self.p_mid * 1.0e2
         # Store a copy of the vertical profile so that we can expand the grid
         # without recalculating everything
@@ -139,22 +139,25 @@ class met_obj:
     
     @property
     def p_mid_2D(self):
+        # Returns hPa
         return np.tile(self.p_mid[:,None],(1,self.grid.nx))
     
     @property
     def relative_humidity_ice(self):
-        # As a fraction
-        p_h2o = (self.h2o_molec_density / self.air_molec_density_2D) * self.p_mid_2D
+        # Returns RHi as a fraction
+        p_h2o = (self.h2o_molec_density / self.air_molec_density_2D) * self.p_mid_2D * 100.0 # Pa
         return p_h2o / np.tile(self.p_sat_ice[:,None],(1,self.grid.nx))
     
     @property
     def h2o_mass(self):
+        # Returns kg/cell
         # molec/cm3 -> molec/m3 -> molec -> mol -> kg
         return (self.h2o_molec_density * 1e6 * self.grid.area / avogadro) * molar_mass_water
     
     @property
     def available_water_mass(self):
         # Return the mass of water available in each grid cell (i.e. the supersaturation)
+        # Returns kg/cell
         rhi = self.relative_humidity_ice
         return (rhi - 1.0) * self.h2o_mass / rhi
     
