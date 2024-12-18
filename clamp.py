@@ -250,7 +250,8 @@ class aerosol:
     density = 997.0 # kg/m3
     __mass_factor = density * np.pi * 4.0 / 3.0
     def __init__(self,n_crystals,plume_width,plume_depth,n_clusters=1e3,r_init=1.0e-9,
-                 diffusion_limited=True,use_predictor_corrector_for_growth=True):
+                 diffusion_limited=True,use_predictor_corrector_for_growth=True,
+                 y_boundary=-np.inf):
         cluster_size = n_crystals/n_clusters
         n_clusters_int = int(n_clusters)
         self.crystals_per_cluster = cluster_size
@@ -261,6 +262,9 @@ class aerosol:
         self.x = (np.random.rand(n_clusters_int) - 0.5) * plume_width
         self.y = (np.random.rand(n_clusters_int) - 1.0) * plume_depth
         
+        # Aerosol which goes below this point is treated as instantly evaporated
+        self.y_boundary = y_boundary
+
         # Keep these for future reference
         self.n_clusters_initial = n_clusters_int
         self.x_init = self.x.copy()
@@ -502,7 +506,7 @@ class aerosol:
         return np.floor((self.y - grid.y_edge[0])/grid.dy).astype(int)
     
     def cull_evaporated(self):
-        live = self.radius > 0.0
+        live = np.logical_and(self.radius > 0.0,self.y > self.y_boundary)
         self.radius = self.radius[live]
         self.x = self.x[live]
         self.y = self.y[live]
@@ -718,15 +722,23 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
                layer_rhi: float=110.0, subsat_rhi: float=40.0,
                soot_ei: float=2.8e14, lapse_rate: float=-9.8,
                plume_depth: float=300, plume_width: float=100,
-               share_initial_water: bool=True):
+               share_initial_water: bool=True,
+               sinking_loss_factor=0.0):
     x_range = [-1500,1500]
     y_range = [min(-1.2 * layer_depth,-1*(500+layer_depth)),200]
     #soot_ei = 2.8e14 # particles/kg
     flight_velocity = 250.0 # m/s
     fuel_rate = 3.0 # kg/s
-    loss_factor = 0.0 # Loss due to vortex sinking
-    n_crystals = soot_ei * (1.0-loss_factor) * fuel_rate / flight_velocity # crystals/m
+    fuel_water = fuel_rate / flight_velocity
+    sinking_loss_factor = 0.0 # Loss due to vortex sinking
+    n_crystals = soot_ei * (1.0-sinking_loss_factor) * fuel_rate / flight_velocity # crystals/m
     n_clusters = int(n_crystal_clusters) # Number of crystal clusters to track
+
+    # Add fuel water and recompute r_init
+    print(n_crystals)
+    m_init = ((4.0/3.0) * np.pi * 997.0 * r_init * r_init * r_init) + (fuel_water/n_crystals)
+    r_init_modified = np.cbrt(3.0*m_init/(4.0*np.pi*997.0))
+    print(r_init,r_init_modified)
 
     grid = grid_obj(x_range,dx,y_range,dy)
     # From here on out, let the met object handle the grid
@@ -734,7 +746,8 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
                   layer_depth=layer_depth,layer_rhi=layer_rhi,subsat_rhi=subsat_rhi,
                   shear=shear)
     aerosol_pop = aerosol(n_crystals,plume_width,plume_depth,n_clusters,diffusion_limited=diffusion_limited,
-                         use_predictor_corrector_for_growth=use_predictor_corrector_for_growth,r_init=r_init)
+                         use_predictor_corrector_for_growth=use_predictor_corrector_for_growth,r_init=r_init_modified,
+                         y_boundary=grid.y_edge[0])
     # Force all available water to be taken up by just simulating a full hour of growth
     if share_initial_water:
         aerosol_pop.grow(met,3600.0)
