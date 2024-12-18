@@ -2,16 +2,11 @@ import numpy as np
 import os
 import contrail
 import scipy.sparse
+import atm_physics
+from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
 
 # CLAMP
 # Contrail Layer Approximation using Multi-crystal Parcels
-
-R_universal = 8.314 # J/mol/K
-g0 = 9.81 # m/s2
-molar_mass_air = 28.97e-3 # dry, kg/mol
-molar_mass_water = 18.01528e-3 # kg/mol
-avogadro = 6.022e23 # molec/mol
-boltzmann_constant = 1.380648528E-23 # J/K
 
 class grid_obj:
     def __init__(self,x_range,dx,y_range,dy):
@@ -132,7 +127,7 @@ class met_obj:
     def viscosity_sample(self,y,T=None):
         if T is None:
             T = self.temperature_sample(y)
-        return met_obj.estimate_dynamic_viscosity(T)
+        return atm_physics.estimate_dynamic_viscosity(T)
     
     @property
     def air_molec_density_2D(self):
@@ -161,27 +156,6 @@ class met_obj:
         # Returns kg/cell
         rhi = self.relative_humidity_ice
         return (rhi - 1.0) * self.h2o_mass / rhi
-    
-    # Helper functions
-    @staticmethod
-    def estimate_dynamic_viscosity(T: float) -> float:
-        return 1.458e-6 * np.power(T, 1.5) / (T + 110.4)
-    
-    @staticmethod
-    def estimate_kinematic_viscosity(T: float, p: float) -> float:
-        rho = p * molar_mass_air / (R_universal*T)
-        return met_obj.estimate_dynamic_viscosity(T) / rho
-    
-    @staticmethod
-    def mean_free_path(T: float, p: float) -> float:
-        kin_visc = met_obj.estimate_kinematic_viscosity(T,p)
-        mass_air_molec = molar_mass_air / avogadro
-        thermal_speed = met_obj.thermal_speed(T,mass_air_molec)
-        return 2.0 * kin_visc / thermal_speed
-    
-    @staticmethod
-    def thermal_speed(T: float, m: float) -> float:
-        return np.sqrt(8.0 * boltzmann_constant * T / (np.pi * m))
     
     def prep_advection(self,dt):
         # Semi-Lagrangian, first-order
@@ -289,25 +263,8 @@ class aerosol:
         dyn_visc = met.viscosity_sample(self.y,T)
         #v = (2.0 * self.radius * self.radius * (self.density - rho) * g0 /
         #     (9.0 * dyn_visc))
-        v = self.stokes_fall_speed(T,dyn_visc,self.radius,rho,self.density)
+        v = atm_physics.stokes_fall_speed(T,dyn_visc,self.radius,rho,self.density)
         return v
-    
-    @staticmethod
-    def stokes_fall_speed(T,dyn_visc,radius,air_density,ice_density=997.0):
-        return (2.0 * radius * radius * (ice_density - air_density) * g0 /
-             (9.0 * dyn_visc))
-    
-    @staticmethod
-    def slip_correction(T: float, p: float, r: float) -> float:
-        kn = met_obj.mean_free_path(T,p) / r
-        return aerosol.slip_correction_kn(kn)
-    
-    @staticmethod
-    def slip_correction_kn(knudsen_number: float) -> float:
-        A = 1.249
-        B = 0.42
-        C = 9.87
-        return 1.0 + knudsen_number * (A + B * np.exp(-1.0 * C / knudsen_number))
 
     # Methods
     def settle(self,met,dt):
