@@ -257,6 +257,7 @@ class aerosol:
         # mass per CLUSTER of crystals
         return self.mass * self.crystals_per_cluster
     
+    # Methods
     def calc_fall_speed(self,met):
         T = met.temperature_sample(self.y)
         rho = met.density_sample(self.y,T=T,p=None)
@@ -265,8 +266,7 @@ class aerosol:
         #     (9.0 * dyn_visc))
         v = atm_physics.stokes_fall_speed(T,dyn_visc,self.radius,rho,self.density)
         return v
-
-    # Methods
+    
     def settle(self,met,dt):
         if self.n_clusters <= 0:
             return
@@ -280,6 +280,31 @@ class aerosol:
         self.x += v*dt
         # Also need to advect water vapor (!)
         met.advect_h2o(dt)
+
+    def init_lognormal(self,standard_deviation=1.2):
+        # Apply a log-normal distribution to the aerosol population.
+        # Take the current total mass, crystal count, and cluster count
+        # to define the distribution. Each cluster will still have
+        # the same number of crystals, but the radii will be defined
+        # to ensure that the log-normal distribution is respected.
+        import scipy.special
+        total_mass = np.sum(self.cluster_mass)
+        # Properties of the number distribution
+        sigma = np.log(standard_deviation)
+        # Properties of the volume distribution
+        sigma_v = sigma
+        # Precalculated factors
+        offset = sigma * 3 / np.sqrt(2)
+        # Need this so that we have the "lower" value of the first bin
+        upper_erf = -1.0 # erf(ln(0)) --> -1
+        for i_cluster in range(self.n_clusters):
+            lower_erf = upper_erf
+            frac_next = (i_cluster+1)/self.n_clusters
+            arg = scipy.special.erfinv(2.0*frac_next - 1)
+            upper_erf = scipy.special.erf(arg-offset)
+            volume_fraction = 0.5*(upper_erf - lower_erf)
+            mass_per_crystal = total_mass * volume_fraction / self.crystals_per_cluster
+            self.radius[i_cluster] = np.cbrt(mass_per_crystal / self.__mass_factor)
     
     @staticmethod
     def compute_water_change(grid,old_cluster_mass,water_uptake,y_idx,x_idx):
@@ -680,7 +705,8 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
                soot_ei: float=2.8e14, lapse_rate: float=-9.8,
                plume_depth: float=300, plume_width: float=100,
                share_initial_water: bool=True,
-               sinking_loss_factor=0.0):
+               sinking_loss_factor=0.0,init_lognormal=True,
+               lognorm_standard_deviation=1.5):
     x_range = [-1500,1500]
     y_range = [min(-1.2 * layer_depth,-1*(500+layer_depth)),200]
     #soot_ei = 2.8e14 # particles/kg
@@ -708,4 +734,6 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
     # Force all available water to be taken up by just simulating a full hour of growth
     if share_initial_water:
         aerosol_pop.grow(met,3600.0)
+    if init_lognormal:
+        aerosol_pop.init_lognormal(standard_deviation=lognorm_standard_deviation)
     return simulator_obj(met,aerosol_pop,rng_seed=rng_seed,dt_default=time_step)
