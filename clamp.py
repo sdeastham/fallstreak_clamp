@@ -718,7 +718,8 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
     #soot_ei = 2.8e14 # particles/kg
     flight_velocity = 250.0 # m/s
     fuel_rate = 3.0 # kg/s
-    fuel_water = fuel_rate / flight_velocity
+    ei_h2o = 1.25 # kg H2O/kg water
+    fuel_water = ei_h2o * fuel_rate / flight_velocity
     sinking_loss_factor = 0.0 # Loss due to vortex sinking
     n_crystals = soot_ei * (1.0-sinking_loss_factor) * fuel_rate / flight_velocity # crystals/m
     n_clusters = int(n_crystal_clusters) # Number of crystal clusters to track
