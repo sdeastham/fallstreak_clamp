@@ -180,17 +180,37 @@ class met_obj:
             value = []
             for to_x in range(nx):
                 # Semi-Lagrangian scheme
-                from_x = np.mod(to_x - offset,nx)
+                # Fixed BC
+                from_x = np.clip(to_x - offset,0,nx-1)
                 if wind_speed > 0:
-                    prev_x = np.mod(from_x+1,nx)
+                    prev_x = from_x+1
                 else:
-                    prev_x = np.mod(from_x-1,nx)
-                row.append(from_x)
-                column.append(to_x)
-                value.append(1.0 - rem)
-                row.append(prev_x)
-                column.append(to_x)
-                value.append(rem)
+                    prev_x = from_x-1
+                prev_x = np.clip(prev_x,0,nx-1)
+                if prev_x != from_x:
+                    row.append(from_x)
+                    column.append(to_x)
+                    value.append(1.0 - rem)
+                    row.append(prev_x)
+                    column.append(to_x)
+                    value.append(rem)
+                else:
+                    row.append(from_x)
+                    column.append(to_x)
+                    value.append(1.0)
+                
+                # Periodic BC
+                #from_x = np.mod(to_x - offset,nx)
+                #if wind_speed > 0:
+                #    prev_x = np.mod(from_x+1,nx)
+                #else:
+                #    prev_x = np.mod(from_x-1,nx)
+                #row.append(from_x)
+                #column.append(to_x)
+                #value.append(1.0 - rem)
+                #row.append(prev_x)
+                #column.append(to_x)
+                #value.append(rem)
                 
             csr = scipy.sparse.csr_matrix((value,(row,column)),
                                          shape=(nx,nx))
@@ -462,7 +482,7 @@ class aerosol:
         e_sat = met.p_sat_ice[y_idx] # Only varies with altitude; is in Pa, not hPa (!)
         # Lohmann, Lüönd, and Mahrt eq 8.11 (2022 edition)
         fdi = R_water * T / (h2o_diffusivity * e_sat)
-        Ls = self.latent_heat_sublimation(T)
+        Ls = atm_physics.latent_heat_sublimation(T)
         fki = (Ls/(K*T)) * ((Ls/(R_water*T))-1.0)
         if rhi_gridded is None:
             rhi_gridded = met.relative_humidity_ice
@@ -472,13 +492,6 @@ class aerosol:
         for i in range(T.size):
             supersaturation[i] = supersaturation_grid[y_idx[i],x_idx[i]]
         return alpha * 4.0 * np.pi * capacitance * supersaturation / (fki + fdi)
-    
-    @staticmethod
-    def latent_heat_sublimation(T):
-        #Ls0 = 2.834e6 # Ls at 273.15 K
-        molar_mass_water_murphy = 18.015e-3 # Use their exact value for consistency
-        exp_factor = T*T/(123.75*123.75)*-1
-        return (46782.5 + 35.8925*T - 0.07414*T*T + 541.5*np.exp(exp_factor))/molar_mass_water_murphy
     
     # Vectors of the x and y indices corresponding to the current cluster centroid locations
     def x_idx(self,grid):
@@ -601,23 +614,27 @@ class simulator_obj:
                     break
                 pbar.update(int(t-t_prev))
         
-    def check_grid(self,x_buffer=5.0e3):
+    def check_grid(self,x_buffer=5.0e3,check_rhi=True):
         # Assume that we are OK in the vertical - only check horizontal
         xe = self.met.grid.x_edge
         # Have any aerosol particles reached the edge?
         x = self.aerosol.x
         x_min = np.min(x)
         x_max = np.max(x)
-        # Has any water perturbation reached the edge?
-        rhi_delta = (np.sum(np.abs(self.met.h2o_molec_density - self.met.h2o_molec_density_background),axis=0)>1e10).nonzero()[0]
-        if len(rhi_delta) == 0:
-            rhi_x_max = x_max
-            rhi_x_min = x_min
+        if check_rhi:
+            # Has any water perturbation reached the edge?
+            rhi_delta = (np.sum(np.abs(self.met.h2o_molec_density - self.met.h2o_molec_density_background),axis=0)>1e10).nonzero()[0]
+            if len(rhi_delta) == 0:
+                rhi_x_max = x_max
+                rhi_x_min = x_min
+            else:
+                rhi_x_max = xe[rhi_delta[-1]+1]
+                rhi_x_min = xe[rhi_delta[0]]
+            expand_right = max(rhi_x_max,x_max) >= xe[-1] - x_buffer
+            expand_left = min(rhi_x_min,x_min) <= xe[0] + x_buffer
         else:
-            rhi_x_max = xe[rhi_delta[-1]+1]
-            rhi_x_min = xe[rhi_delta[0]]
-        expand_right = max(rhi_x_max,x_max) >= xe[-1] - x_buffer
-        expand_left = min(rhi_x_min,x_min) <= xe[0] + x_buffer
+            expand_right = x_max >= xe[-1] - x_buffer
+            expand_left = x_min <= xe[0] + x_buffer
         if not (expand_right or expand_left):
             return
         # If we got here, we have some expanding to do!
