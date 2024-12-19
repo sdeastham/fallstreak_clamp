@@ -30,3 +30,9 @@ def slip_correction_kn(knudsen_number: float) -> float:
     B = 0.42
     C = 9.87
     return 1.0 + knudsen_number * (A + B * np.exp(-1.0 * C / knudsen_number))
+
+def latent_heat_sublimation(T):
+    #Ls0 = 2.834e6 # Ls at 273.15 K
+    molar_mass_water_murphy = 18.015e-3 # Use their exact value for consistency
+    exp_factor = T*T/(123.75*123.75)*-1
+    return (46782.5 + 35.8925*T - 0.07414*T*T + 541.5*np.exp(exp_factor))/molar_mass_water_murphy
