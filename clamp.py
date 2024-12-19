@@ -649,7 +649,7 @@ class simulator_obj:
     def animate_iwc(self,*args,**kwargs):
         return self.animate_gridded('IWC',*args,**kwargs)
     
-    def animate_gridded(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None):
+    def animate_gridded(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False):
         import matplotlib.pyplot as plt
         import matplotlib.animation
         if quantity.lower() == 'iwc':
@@ -662,17 +662,23 @@ class simulator_obj:
             data = self.rhi_stored
             mult = 100.0
             label = 'RH$_i$, %'
+        im_args = {}
+        if clim is None:
+            clim = [clim_min,mult*max([np.max(i) for i in data])]
+            if log_color:
+                clim[0] = 1.0e-10
+        if log_color:
+            from matplotlib.colors import LogNorm
+            im_args = {'norm': LogNorm(vmin=clim[0], vmax=clim[1])}
         f, ax = plt.subplots()
         #current_data = np.zeros(self.met.grid.shape)
         # Fill with a default value for columns which aren't yet initialized
         default_column = data[0][:,0] * mult
         current_data = np.tile(default_column[:,None],(1,self.met.grid.nx))
         xe = self.met.grid.x_edge
-        im = ax.pcolormesh(xe,self.met.grid.y_edge,current_data)
+        im = ax.pcolormesh(xe,self.met.grid.y_edge,current_data,**im_args)
         cb = plt.colorbar(im,ax=ax,orientation='vertical')
         cb.set_label(label)
-        if clim is None:
-            clim = [clim_min,mult*max([np.max(i) for i in data])]
         im.set_clim(clim)
         if xlim is not None:
             ax.set_xlim(xlim)
@@ -718,10 +724,8 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
     n_clusters = int(n_crystal_clusters) # Number of crystal clusters to track
 
     # Add fuel water and recompute r_init
-    print(n_crystals)
     m_init = ((4.0/3.0) * np.pi * 997.0 * r_init * r_init * r_init) + (fuel_water/n_crystals)
     r_init_modified = np.cbrt(3.0*m_init/(4.0*np.pi*997.0))
-    print(r_init,r_init_modified)
 
     grid = grid_obj(x_range,dx,y_range,dy)
     # From here on out, let the met object handle the grid
