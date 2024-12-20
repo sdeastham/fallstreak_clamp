@@ -690,7 +690,7 @@ class simulator_obj:
         y_e = np.asarray(self.met.grid.y_edge)
         dx = self.met.grid.dx
         mass = np.asarray(self.mass_stored)
-        np.savez(fname,t,x,y_e,dx,mass,**data_dict)
+        np.savez(fname,t=t,x=x,y_e=y_e,dx=dx,mass=mass,**data_dict)
         return
         
     def animate_rhi(self,*args,**kwargs):
