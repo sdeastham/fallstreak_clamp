@@ -685,7 +685,7 @@ class simulator_obj:
         for i, data in enumerate(self.iwc_stored):
             data_dict[f'iwc_{i:d}'] = data
         for i, data in enumerate(self.rhi_stored):
-            data_dict[f'rhi_{i_frame:d}'] = data
+            data_dict[f'rhi_{i:d}'] = data
         x = np.asarray(self.x_stored)
         y_e = np.asarray(self.met.grid.y_edge)
         dx = self.met.grid.dx
