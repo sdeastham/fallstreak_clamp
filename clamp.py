@@ -287,11 +287,12 @@ class aerosol:
         v = atm_physics.stokes_fall_speed(T,dyn_visc,self.radius,rho,self.density)
         return v
     
-    def settle(self,met,dt):
+    def settle(self,met,dt,recompute_v=True):
         if self.n_clusters <= 0:
             return
-        v = self.calc_fall_speed(met)
-        self.y -= v*dt
+        if recompute_v:
+            self.v = self.calc_fall_speed(met)
+        self.y -= self.v*dt
     
     def advect(self,met,dt):
         if self.n_clusters <= 0:
@@ -533,15 +534,32 @@ class simulator_obj:
         self.x_stored = []
         self.rhi_stored = []
     
-    def advance(self,dt=None):
+    def advance(self,dt=None,subcycle=True):
         if dt is None:
             dt = self.dt_default
         if self.aerosol.n_clusters > 0:
-            self.aerosol.settle(self.met,dt)
+            dt_sum = 0.0
+            dy = self.met.grid.dy
+            n_subcycles = 0
+            while dt_sum < dt:
+                self.aerosol.v = self.aerosol.calc_fall_speed(self.met)
+                if subcycle:
+                    max_v = np.max(self.aerosol.v)
+                    dt_sub = min(dt - dt_sum,dy/max_v)
+                else:
+                    dt_sub = dt
+                # Safety valve - avoid tiny steps (also paranoid about
+                # some kind of floating point nonsense here)
+                if dt_sub < 1.0e-9:
+                    break
+                self.aerosol.settle(self.met,dt_sub,recompute_v=False)
+                self.check_grid()
+                self.aerosol.grow(self.met,dt_sub)
+                dt_sum += dt_sub
+                n_subcycles += 1
+            # Horizontal advection (aerosol and water move together)
             self.aerosol.advect(self.met,dt)
-            # Are any of our particles outside the grid boundaries?
-            self.check_grid()
-            self.aerosol.grow(self.met,dt)
+            #TODO: Diffusion and turbulent dispersion
         self.t += dt
     
     def run_case(self,dt_store=300,n_hours=12,n_bins=100,verbose=True,store_iwc=True,store_rhi=True):
@@ -659,6 +677,21 @@ class simulator_obj:
         self.met.h2o_molec_density_background = np.tile(self.met.h2o_1D[:,None],(1,self.met.grid.nx))
         # Reset the advection arrays
         self.met.stored_dt = None
+
+    def save(self,fname):
+        t = np.asarray(self.t_stored)
+        # We cannot store jagged arrays in a .npz file, so...
+        data_dict = {}
+        for i, data in enumerate(self.iwc_stored):
+            data_dict[f'iwc_{i:d}'] = data
+        for i, data in enumerate(self.rhi_stored):
+            data_dict[f'rhi_{i_frame:d}'] = data
+        x = np.asarray(self.x_stored)
+        y_e = np.asarray(self.met.grid.y_edge)
+        dx = self.met.grid.dx
+        mass = np.asarray(self.mass_stored)
+        np.savez(fname,t,x,y_e,dx,mass,**data_dict)
+        return
         
     def animate_rhi(self,*args,**kwargs):
         return self.animate_gridded('RHi',*args,**kwargs)
@@ -729,15 +762,17 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
                plume_depth: float=300, plume_width: float=100,
                share_initial_water: bool=True,
                sinking_loss_factor=0.0,init_lognormal=True,
-               lognorm_standard_deviation=1.5):
+               lognorm_standard_deviation=1.5,
+               flight_velocity: float=250.0,
+               fuel_rate: float=3.0):
     x_range = [-1500,1500]
     y_range = [min(-1.2 * layer_depth,-1*(500+layer_depth)),200]
     #soot_ei = 2.8e14 # particles/kg
-    flight_velocity = 250.0 # m/s
-    fuel_rate = 3.0 # kg/s
+    #flight_velocity = 250.0 # m/s
+    #fuel_rate = 3.0 # kg/s
     ei_h2o = 1.25 # kg H2O/kg water
     fuel_water = ei_h2o * fuel_rate / flight_velocity
-    sinking_loss_factor = 0.0 # Loss due to vortex sinking
+    #sinking_loss_factor = 0.0 # Loss due to vortex sinking
     n_crystals = soot_ei * (1.0-sinking_loss_factor) * fuel_rate / flight_velocity # crystals/m
     n_clusters = int(n_crystal_clusters) # Number of crystal clusters to track
 
