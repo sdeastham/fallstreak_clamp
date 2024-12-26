@@ -181,13 +181,14 @@ class met_obj:
             for to_x in range(nx):
                 # Semi-Lagrangian scheme
                 # Fixed BC
-                from_x = np.clip(to_x - offset,0,nx-1)
+                #from_x = np.clip(to_x - offset,0,nx-1)
+                from_x = to_x - offset
                 if wind_speed > 0:
                     prev_x = from_x+1
                 else:
                     prev_x = from_x-1
-                prev_x = np.clip(prev_x,0,nx-1)
-                if prev_x != from_x:
+                #prev_x = np.clip(prev_x,0,nx-1)
+                if prev_x > -1 and prev_x < nx:
                     row.append(from_x)
                     column.append(to_x)
                     value.append(1.0 - rem)
@@ -211,7 +212,8 @@ class met_obj:
                 #row.append(prev_x)
                 #column.append(to_x)
                 #value.append(rem)
-                
+            row = np.asarray(row)
+            row.clip(0,nx-1,out=row)
             csr = scipy.sparse.csr_matrix((value,(row,column)),
                                          shape=(nx,nx))
             regridders.append(csr)
@@ -532,16 +534,17 @@ class simulator_obj:
         self.bin_edges = None
         self.iwc_stored = []
         self.x_stored = []
+        self.n_stored = []
         self.rhi_stored = []
     
-    def advance(self,dt=None,subcycle=True):
+    def advance(self,dt=None,subcycle=True,extension_factor=10.0):
         if dt is None:
             dt = self.dt_default
         if self.aerosol.n_clusters > 0:
             dt_sum = 0.0
             dy = self.met.grid.dy
             n_subcycles = 0
-            while dt_sum < dt:
+            while dt_sum < dt and self.aerosol.n_clusters > 0:
                 self.aerosol.v = self.aerosol.calc_fall_speed(self.met)
                 if subcycle:
                     max_v = np.max(self.aerosol.v)
@@ -553,7 +556,7 @@ class simulator_obj:
                 if dt_sub < 1.0e-9:
                     break
                 self.aerosol.settle(self.met,dt_sub,recompute_v=False)
-                self.check_grid()
+                self.check_grid(extension_factor=extension_factor)
                 self.aerosol.grow(self.met,dt_sub)
                 dt_sum += dt_sub
                 n_subcycles += 1
@@ -562,7 +565,7 @@ class simulator_obj:
             #TODO: Diffusion and turbulent dispersion
         self.t += dt
     
-    def run_case(self,dt_store=300,n_hours=12,n_bins=100,verbose=True,store_iwc=True,store_rhi=True):
+    def run_case(self,dt_store=300,n_hours=12,n_bins=100,verbose=True,store_iwc=True,store_rhi=True,extension_factor=10.0):
         try:
             from tqdm import tqdm
         except:
@@ -606,11 +609,12 @@ class simulator_obj:
         self.x_stored = []
         self.t_stored = []
         self.mass_stored = []
+        self.n_stored = []
 
         with tqdm(total=n_hours*3600,disable=not verbose) as pbar:
             while self.t < 3600 * n_hours:
                 t_prev = self.t
-                self.advance()
+                self.advance(extension_factor=extension_factor)
                 t = self.t
                 if t > next_store:
                     i_store = len(self.t_stored)
@@ -624,6 +628,7 @@ class simulator_obj:
                     if store_iwc or store_rhi:
                         self.x_stored.append(self.met.grid.x_edge[0])
                     self.mass_stored.append(np.sum(self.aerosol.cluster_mass)) # kg ice/m
+                    self.n_stored.append(self.aerosol.n_clusters*self.aerosol.crystals_per_cluster) # #/m
                     next_store += dt_store
                 # Halt the simulation if no crystal clusters remain
                 if self.aerosol.n_clusters == 0:
@@ -632,7 +637,10 @@ class simulator_obj:
                     break
                 pbar.update(int(t-t_prev))
         
-    def check_grid(self,x_buffer=5.0e3,check_rhi=True):
+    def check_grid(self,x_buffer=5.0e3,extension_factor=10,check_rhi=True):
+        # x_buffer: minimum distance between the grid edge and the contrail
+        # extension_factor: multiple on x_buffer for the grid extension
+        
         # Assume that we are OK in the vertical - only check horizontal
         xe = self.met.grid.x_edge
         # Have any aerosol particles reached the edge?
@@ -662,7 +670,7 @@ class simulator_obj:
         # How many more cells would the buffer be?
         # We need this to be an integer so that the old edges align
         dx = self.met.grid.dx
-        n_new = int(np.ceil(x_buffer/dx))
+        n_new = int(np.ceil(extension_factor*x_buffer/dx))
         x_buffer_rounded = dx * n_new
         if expand_right:
             x_range[1] += x_buffer_rounded
@@ -686,6 +694,7 @@ class simulator_obj:
             data_dict[f'iwc_{i:d}'] = data
         for i, data in enumerate(self.rhi_stored):
             data_dict[f'rhi_{i:d}'] = data
+        data_dict['n_ice'] = np.asarray(self.n_stored)
         x = np.asarray(self.x_stored)
         y_e = np.asarray(self.met.grid.y_edge)
         dx = self.met.grid.dx
