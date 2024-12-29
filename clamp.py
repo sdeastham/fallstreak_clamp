@@ -280,6 +280,12 @@ class aerosol:
         # mass per CLUSTER of crystals
         return self.mass * self.crystals_per_cluster
     
+    @property
+    def surface_area(self):
+        # total surface area of crystals in m2
+        r = self.radius
+        return 4.0 * np.pi * np.sum(r*r) * self.crystals_per_cluster
+    
     # Methods
     def calc_fall_speed(self,met):
         T = met.temperature_sample(self.y)
@@ -550,6 +556,12 @@ class simulator_obj:
         self.x_stored = []
         self.n_stored = []
         self.rhi_stored = []
+        self.area_stored = []
+    
+    @property
+    def integrated_surface_area(self):
+        # This assumes a constant storage time step
+        return np.sum(np.asarray(self.area_stored) * np.median(np.diff(np.asarray(self.t_stored))))
     
     def advance(self,dt=None,subcycle=True,extension_factor=10.0):
         if dt is None:
@@ -624,6 +636,7 @@ class simulator_obj:
         self.t_stored = []
         self.mass_stored = []
         self.n_stored = []
+        self.area_stored = []
 
         with tqdm(total=n_hours*3600,disable=not verbose) as pbar:
             while self.t < 3600 * n_hours:
@@ -643,6 +656,7 @@ class simulator_obj:
                         self.x_stored.append(self.met.grid.x_edge[0])
                     self.mass_stored.append(np.sum(self.aerosol.cluster_mass)) # kg ice/m
                     self.n_stored.append(self.aerosol.n_clusters*self.aerosol.crystals_per_cluster) # #/m
+                    self.area_stored.append(self.aerosol.surface_area) # m2
                     next_store += dt_store
                 # Halt the simulation if no crystal clusters remain
                 if self.aerosol.n_clusters == 0:
