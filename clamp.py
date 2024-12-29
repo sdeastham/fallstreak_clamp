@@ -167,6 +167,8 @@ class met_obj:
         self.regridders = regridders
         dx = self.grid.dx
         nx = self.grid.nx
+        
+        # Reduced number of clip operations (slow!)
         for i_y in range(self.grid.ny):
             wind_speed = self.shear * self.grid.y_mid[i_y]
             # How far will we move in one time step, in grid cells?
@@ -178,16 +180,23 @@ class met_obj:
             row = []
             column = []
             value = []
+            # Semi-Lagrangian scheme with fixed boundary
+            # conditions. For each destination ("to") cell,
+            # the 1-2 contributing upwind ("from") cells
+            # are identified.
             for to_x in range(nx):
-                # Semi-Lagrangian scheme
                 # Fixed BC
-                #from_x = np.clip(to_x - offset,0,nx-1)
                 from_x = to_x - offset
                 if wind_speed > 0:
                     prev_x = from_x+1
                 else:
                     prev_x = from_x-1
                 #prev_x = np.clip(prev_x,0,nx-1)
+                # If the source cell is not at the boundary,
+                # then we should take the appropriate fraction
+                # from each of the two upwind cells. Otherwise
+                # just use the boundary condition (i.e. the edge
+                # cell) with a weight of 1.0 (i.e. take its value)
                 if prev_x > -1 and prev_x < nx:
                     row.append(from_x)
                     column.append(to_x)
@@ -199,19 +208,7 @@ class met_obj:
                     row.append(from_x)
                     column.append(to_x)
                     value.append(1.0)
-                
-                # Periodic BC
-                #from_x = np.mod(to_x - offset,nx)
-                #if wind_speed > 0:
-                #    prev_x = np.mod(from_x+1,nx)
-                #else:
-                #    prev_x = np.mod(from_x-1,nx)
-                #row.append(from_x)
-                #column.append(to_x)
-                #value.append(1.0 - rem)
-                #row.append(prev_x)
-                #column.append(to_x)
-                #value.append(rem)
+            # Store as a sparse matrix
             row = np.asarray(row)
             row.clip(0,nx-1,out=row)
             csr = scipy.sparse.csr_matrix((value,(row,column)),
@@ -247,7 +244,11 @@ class aerosol:
     __mass_factor = density * np.pi * 4.0 / 3.0
     def __init__(self,n_crystals,plume_width,plume_depth,n_clusters=1e3,r_init=1.0e-9,
                  diffusion_limited=True,use_predictor_corrector_for_growth=True,
-                 y_boundary=-np.inf):
+                 y_boundary=-np.inf,rng=None):
+        # Create an RNG if one is not suppled
+        if rng is None or isinstance(rng,int):
+            rng = np.random.default_rng(rng)
+        
         cluster_size = n_crystals/n_clusters
         n_clusters_int = int(n_clusters)
         self.crystals_per_cluster = cluster_size
