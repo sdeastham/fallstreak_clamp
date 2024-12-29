@@ -256,8 +256,8 @@ class aerosol:
         # These will need to be updated
         self.n_clusters = n_clusters_int
         self.radius = np.zeros(n_clusters_int) + r_init # 1 nm initial size
-        self.x = (np.random.rand(n_clusters_int) - 0.5) * plume_width
-        self.y = (np.random.rand(n_clusters_int) - 1.0) * plume_depth
+        self.x = (rng.random(n_clusters_int) - 0.5) * plume_width
+        self.y = (rng.random(n_clusters_int) - 1.0) * plume_depth
         
         # Aerosol which goes below this point is treated as instantly evaporated
         self.y_boundary = y_boundary
@@ -522,12 +522,25 @@ class aerosol:
         return iwc/grid.area # kg -> kg/m3
 
 class simulator_obj:
-    def __init__(self,met,aerosol_pop,rng_seed=None,dt_default=60.0):
+    def __init__(self,grid_opts,met_opts,aerosol_opts,rng_seed=None,dt_default=60.0,
+                 share_initial_water=True,init_lognormal=True,lognorm_standard_deviation=1.5):
+        # Need this to establish the aerosol population
+        self.rng = np.random.default_rng(rng_seed)
+        
+        grid = grid_obj(**grid_opts)
+        met = met_obj(grid,**met_opts)
+        aerosol_pop = aerosol(**aerosol_opts,rng=self.rng)
+        
+        # Force all available water to be taken up by just simulating a full hour of growth
+        if share_initial_water:
+            aerosol_pop.grow(met,3600.0)
+        if init_lognormal:
+            aerosol_pop.init_lognormal(standard_deviation=lognorm_standard_deviation)
+        
         self.met = met
         self.aerosol = aerosol_pop
         self.t = 0
         self.dt_default = dt_default # seconds
-        self.rng = np.random.default_rng(rng_seed)
         
         # Storing the output
         self.t_stored = []
@@ -790,17 +803,14 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
     m_init = ((4.0/3.0) * np.pi * 997.0 * r_init * r_init * r_init) + (fuel_water/n_crystals)
     r_init_modified = np.cbrt(3.0*m_init/(4.0*np.pi*997.0))
 
-    grid = grid_obj(x_range,dx,y_range,dy)
-    # From here on out, let the met object handle the grid
-    met = met_obj(grid,p_ref=p_flight,T_ref=reference_temperature,lapse=lapse_rate,
+    grid_opts = dict(x_range=x_range, dx=dx, y_range=y_range, dy=dy)
+    met_opts = dict(p_ref=p_flight,T_ref=reference_temperature,lapse=lapse_rate,
                   layer_depth=layer_depth,layer_rhi=layer_rhi,subsat_rhi=subsat_rhi,
                   shear=shear)
-    aerosol_pop = aerosol(n_crystals,plume_width,plume_depth,n_clusters,diffusion_limited=diffusion_limited,
-                         use_predictor_corrector_for_growth=use_predictor_corrector_for_growth,r_init=r_init_modified,
-                         y_boundary=grid.y_edge[0])
-    # Force all available water to be taken up by just simulating a full hour of growth
-    if share_initial_water:
-        aerosol_pop.grow(met,3600.0)
-    if init_lognormal:
-        aerosol_pop.init_lognormal(standard_deviation=lognorm_standard_deviation)
-    return simulator_obj(met,aerosol_pop,rng_seed=rng_seed,dt_default=time_step)
+    aerosol_opts = dict(n_crystals=n_crystals,plume_width=plume_width,plume_depth=plume_depth,
+                        n_clusters=n_clusters,diffusion_limited=diffusion_limited,
+                        use_predictor_corrector_for_growth=use_predictor_corrector_for_growth,
+                        r_init=r_init_modified,y_boundary=y_range[0])
+    return simulator_obj(grid_opts,met_opts,aerosol_opts,rng_seed=rng_seed,dt_default=time_step,
+                         share_initial_water=share_initial_water,init_lognormal=init_lognormal,
+                         lognorm_standard_deviation=lognorm_standard_deviation)
