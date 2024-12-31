@@ -1,6 +1,5 @@
 import numpy as np
 import os
-import contrail
 import scipy.sparse
 import atm_physics
 from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
@@ -49,7 +48,7 @@ class met_obj:
         self.set_temperatures()
         self.set_densities() # creates air mass and number densities per grid cell in kg/m3 and molec/cm3 respectively
         # Get the water vapor saturation pressure in each grid cell
-        self.p_sat_ice = contrail.p_sat_ice(self.T_mean) # Pa
+        self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
         # Very crude approach to p_h2o
         p_h2o_Pa = self.p_sat_ice * np.where(self.grid.y_mid>(-1.0*layer_depth),
                                              layer_rhi/100.0,subsat_rhi/100.0)
@@ -220,23 +219,6 @@ class met_obj:
             self.prep_advection(dt)
         for i_y in range(self.grid.ny):
             self.h2o_molec_density[i_y,:] = self.h2o_molec_density[i_y,:] * self.regridders[i_y]
-
-# This would emulate APCEMM - hold off for now
-class aerosol_grid:
-    def __init__(self,grid,n_crystals,plume_width,plume_depth,r_init=1.0e-9):
-        self.n_per_m3 = np.zeros(grid.shape)
-        self.radius = np.zeros(grid.shape)
-        plume_right = plume_width/2.0
-        plume_left = -1.0 * plume_right
-        plume_top = 0.0
-        plume_base = -plume_depth
-        plume_x = np.logical_and(grid.x > plume_left, grid.x < plume_right)
-        plume_y = np.logical_and(grid.y > plume_base, grid.y < plume_top)
-        in_plume = np.logical_and(plume_x,plume_y)
-        plume_area = np.sum(grid.area[in_plume])
-        crystals_per_cell = n_crystals / plume_area
-        self.n_per_m3[in_plume] = crystals_per_cell
-        self.radius[in_plume] = r_init # 1.0 nm initial crystal size
 
 # Explicitly simulate crystal clusters
 class aerosol:

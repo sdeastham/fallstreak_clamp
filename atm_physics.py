@@ -11,12 +11,63 @@ def estimate_kinematic_viscosity(T: float, p: float) -> float:
 def mean_free_path(T: float, p: float) -> float:
     kin_visc = estimate_kinematic_viscosity(T,p)
     mass_air_molec = molar_mass_air / avogadro
-    thermal_speed = thermal_speed(T,mass_air_molec)
-    return 2.0 * kin_visc / thermal_speed
+    speed = thermal_speed(T,mass_air_molec)
+    return 2.0 * kin_visc / speed
 
 def thermal_speed(T: float, m: float) -> float:
     return np.sqrt(8.0 * boltzmann_constant * T / (np.pi * m))
 
+# Saturation pressure formulations
+c0s = -6024.5282
+c1s = 24.7219
+c2s = 0.010613868
+c3s = -1.3198825E-5
+c4s = -0.49382577
+def p_sat_ice_sonntag(T: float) -> float:
+    #return 100.0 * np.exp(-6024.5282 / T + 24.7219 + 0.010613868 * T - 1.3198825E-5 * T * T - 0.49382577 * np.log(T))
+    return 100.0 * np.exp(c0s/T + c1s + c2s*T + c3s*T*T + c4s*np.log(T))
+
+def dp_sat_ice_sonntag_dt(T: float) -> float:
+    mult = (-1.0 * c0s/(T*T)) + (c4s/T) + c2s + 2.0*c3s*T
+    return p_sat_ice(T) * mult
+
+Aw = 611.2
+c0w = 22.46
+c1w = -22.46*273.15
+c2w = 272.62-273.15
+def p_sat_ice_wmo(T: float) -> float:
+    # WMO, 2008
+    # Reproduced in the 2023 edition of Guide to Instruments and Methods of Observation volume 1, annex 4B
+    # https://library.wmo.int/records/item/68695-guide-to-instruments-and-methods-of-observation?language_id=13&back=&offset=
+    # WMO recommends that this should not be used below -60 C; agreement is good with Goff-Gratch down to about 150 K,
+    # but error relative to Sonntag exceeds 1% at 186.6 K. This is about the limit of temperatures at 50 hPa in the
+    # Antarctic polar vortex, so will assume we can go ahead with the WMO formulation for now
+    #return 611.2 * np.exp(22.46 * (T-273.15)/((272.62 - 273.15) + T))
+    return Aw * np.exp((c0w*T + c1w)/(c2w + T)) # Verified
+
+def dp_sat_ice_wmo_dt(T: float) -> float:
+    B = (c0w * T + c1w)/(c2w + T)
+    return (Aw/(c2w + T)) * (c0w - B) * np.exp(B) # Verified versus numerical solution - agreed to within 1e-8%
+
+def p_sat_ice_gg(T: float) -> float:
+    # Goff-Gratch equation, 1984
+    return 100.0 * np.power(10.0,(-9.09718*(273.16/T - 1)-3.56654*np.log10(273.16/ T)
+                   + 0.876793*(1 - T/ 273.16)
+                   + np.log10(6.1071)))
+
+def p_sat_ice(T: float) -> float:
+    return p_sat_ice_wmo(T)
+
+def dp_sat_ice_dt(T: float) -> float:
+    return dp_sat_ice_wmo_dt(T)
+
+def latent_heat_sublimation(T):
+    #Ls0 = 2.834e6 # Ls at 273.15 K
+    molar_mass_water_murphy = 18.015e-3 # Use their exact value for consistency
+    exp_factor = T*T/(123.75*123.75)*-1
+    return (46782.5 + 35.8925*T - 0.07414*T*T + 541.5*np.exp(exp_factor))/molar_mass_water_murphy
+
+# Fall speed formulations
 def stokes_fall_speed(T,dyn_visc,radius,air_density,ice_density=997.0):
     return (2.0 * radius * radius * (ice_density - air_density) * g0 /
             (9.0 * dyn_visc))
@@ -30,9 +81,3 @@ def slip_correction_kn(knudsen_number: float) -> float:
     B = 0.42
     C = 9.87
     return 1.0 + knudsen_number * (A + B * np.exp(-1.0 * C / knudsen_number))
-
-def latent_heat_sublimation(T):
-    #Ls0 = 2.834e6 # Ls at 273.15 K
-    molar_mass_water_murphy = 18.015e-3 # Use their exact value for consistency
-    exp_factor = T*T/(123.75*123.75)*-1
-    return (46782.5 + 35.8925*T - 0.07414*T*T + 541.5*np.exp(exp_factor))/molar_mass_water_murphy
