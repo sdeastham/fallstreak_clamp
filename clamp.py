@@ -265,7 +265,44 @@ class met_obj:
                                          shape=(nx,nx))
             regridders.append(csr)
     
+    #def advect_h2o(self,*args,**kwargs):
+    #    #return self.advect_h2o_simple(*args,**kwargs)
+    #    return self.advect_h2o_sparse(*args,**kwargs)
+
     def advect_h2o(self,dt):
+        wind_speed = self.shear * self.grid.y_mid
+        dx = self.grid.dx        
+        nx = self.grid.nx
+        # How many cells are traversed in a single step?
+        total_travel = wind_speed * dt / dx
+        # fix rounds towards zero regardless of sign
+        n_offset = np.fix(total_travel).astype(int)
+        # What's the remainder?
+        x_frac = total_travel - n_offset
+        for i_y in range(self.grid.ny):
+            old_h2o = self.h2o_molec_density[i_y,:]
+            new_h2o = np.zeros(nx)
+            n = n_offset[i_y]
+            x_rem = x_frac[i_y]
+            flip_adv = total_travel[i_y] < 0
+            # To handle negatives, flip the input
+            if flip_adv:
+                old_h2o = np.flip(old_h2o)
+                n *= -1
+                x_rem *= -1
+            # Bulk advection
+            # Apply boundary condition
+            chi_imn = np.roll(old_h2o,n)
+            chi_imnp1 = np.roll(old_h2o,n+1)
+            chi_imn[:n] = old_h2o[0]
+            chi_imnp1[:(n+1)] = old_h2o[0]            
+            new_h2o = chi_imn * (1.0 - x_rem) + chi_imnp1 * x_rem
+            if flip_adv:
+                self.h2o_molec_density[i_y,:] = np.flip(new_h2o).copy()
+            else:
+                self.h2o_molec_density[i_y,:] = new_h2o.copy()
+
+    def advect_h2o_sparse(self,dt):
         if self.stored_dt is None or self.stored_dt != dt:
             self.prep_advection(dt)
         for i_y in range(self.grid.ny):
