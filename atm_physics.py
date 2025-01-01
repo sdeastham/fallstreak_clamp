@@ -37,6 +37,7 @@ c1w = -22.46*273.15
 c2w = 272.62-273.15
 def p_sat_ice_wmo(T: float) -> float:
     # WMO, 2008
+    # K -> Pa
     # Reproduced in the 2023 edition of Guide to Instruments and Methods of Observation volume 1, annex 4B
     # https://library.wmo.int/records/item/68695-guide-to-instruments-and-methods-of-observation?language_id=13&back=&offset=
     # WMO recommends that this should not be used below -60 C; agreement is good with Goff-Gratch down to about 150 K,
@@ -50,12 +51,14 @@ def dp_sat_ice_wmo_dt(T: float) -> float:
     return (Aw/(c2w + T)) * (c0w - B) * np.exp(B) # Verified versus numerical solution - agreed to within 1e-8%
 
 def p_sat_ice_gg(T: float) -> float:
+    # K -> Pa
     # Goff-Gratch equation, 1984
     return 100.0 * np.power(10.0,(-9.09718*(273.16/T - 1)-3.56654*np.log10(273.16/ T)
                    + 0.876793*(1 - T/ 273.16)
                    + np.log10(6.1071)))
 
 def p_sat_ice(T: float) -> float:
+    # K -> Pa
     return p_sat_ice_wmo(T)
 
 def dp_sat_ice_dt(T: float) -> float:

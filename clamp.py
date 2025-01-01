@@ -11,7 +11,7 @@ class grid_obj:
     def __init__(self,x_range,dx,y_range,dy):
         # x_mid, y_mid, etc
         self.update_x(x_range,dx)
-        self.update_y(y_range,dy)
+        self.initialize_y(y_range,dy)
         self.update_2d()
         
     def update_x(self,x_range,dx,force_2d=False):
@@ -20,24 +20,38 @@ class grid_obj:
         self.x_edge = x_edge
         self.x_mid = (x_edge[1:] + x_edge[:-1])/2.0
         self.nx = self.x_mid.size
+        # This is expected to be the same throughout
+        self.dx_vec = np.zeros(self.nx) + self.dx
         if force_2d:
             self.update_2d()
             
-    def update_y(self,y_range,dy):
+    def initialize_y(self,y_range,dy):
+        # Start with uniform y spacing
         y_edge = np.arange(y_range[0],y_range[1]+dy/10,dy)
+        self.update_y(y_edge)
+
+    def update_y(self,y_edge,y_mid=None):
         self.dy = y_edge[1] - y_edge[0]
         self.y_edge = y_edge
-        self.y_mid = (y_edge[1:] + y_edge[:-1])/2.0
+        # For consistency we would like y_mid to be based
+        # on p_mid, but that may not be possible
+        if y_mid is None:
+            y_mid = (y_edge[1:] + y_edge[:-1])/2.0
+        self.y_mid = y_mid
         self.ny = self.y_mid.size
+        self.dy_vec = np.diff(self.y_edge)
         
     def update_2d(self):
-        self.area = np.zeros((self.ny,self.nx)) + (self.dx * self.dy)
         self.shape = [self.ny,self.nx]
+        # Allow for non-uniform y spacing
+        self.area = np.zeros(self.shape)
+        for i_y in range(self.ny):
+            self.area[i_y,:] = self.dx * self.dy_vec[i_y]
 
 class met_obj:
-    def __init__(self,grid,T_ref,lapse,layer_depth,layer_rhi,subsat_rhi,p_ref,shear):
+    def __init__(self,grid,T_ref,lapse,layer_depth,layer_rhi,subsat_rhi,p_ref,shear,omega=0.0):
         self.T_ref = T_ref # K
-        self.lapse = lapse # K/km, positive = up
+        self.lapse = lapse # K/km, positive = up (i.e. this should be negative in most cases)
         self.lapse_m = lapse * 1.0e-3 # K/m
         self.layer_depth = layer_depth # m
         self.layer_rhi = layer_rhi # %
@@ -47,12 +61,18 @@ class met_obj:
         self.set_pressures() # creates self.p_edge in hPa
         self.set_temperatures()
         self.set_densities() # creates air mass and number densities per grid cell in kg/m3 and molec/cm3 respectively
+        p_mid_Pa = self.p_mid * 1.0e2
+        self.grid.y_mid = self.pressures_to_altitudes(self.p_mid * 100.0)
+        self.shear = shear # m/s/m
+        self.omega = omega
+        # Indicate that advection matrices will need to be set up
+        self.stored_dt = None
+
         # Get the water vapor saturation pressure in each grid cell
         self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
         # Very crude approach to p_h2o
         p_h2o_Pa = self.p_sat_ice * np.where(self.grid.y_mid>(-1.0*layer_depth),
                                              layer_rhi/100.0,subsat_rhi/100.0)
-        p_mid_Pa = self.p_mid * 1.0e2
         # Store a copy of the vertical profile so that we can expand the grid
         # without recalculating everything
         self.h2o_1D = self.air_molec_density*p_h2o_Pa/p_mid_Pa
@@ -60,12 +80,32 @@ class met_obj:
         self.h2o_molec_density = np.tile(self.h2o_1D[:,None],
                                          (1,self.grid.nx))
         self.h2o_molec_density_background = self.h2o_molec_density.copy()
-        self.shear = shear # m/s/m
-        # Indicate that advection matrices will need to be set up
-        self.stored_dt = None
     
+    def apply_updraft(self,dt):
+        old_molec_density = self.air_molec_density_2D.copy()
+        # Total pressure change in Pa
+        dp = self.omega * dt
+        self.p_edge += dp * 0.01
+        self.p_mid += dp * 0.01
+        y_edge = self.pressures_to_altitudes(self.p_edge*100.0)
+        y_mid = self.pressures_to_altitudes(self.p_mid*100.0)
+        self.grid.update_y(y_edge,y_mid)
+        self.set_temperatures()
+        self.set_densities()
+        self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
+        #p_h2o_Pa = self.p_sat_ice * np.where(self.grid.y_mid>(-1.0*self.layer_depth),
+        #                                     self.layer_rhi/100.0,self.subsat_rhi/100.0)
+        #self.h2o_1D = self.air_molec_density*p_h2o_Pa/(self.p_mid * 100.0)
+        self.h2o_1D = self.h2o_1D * (self.air_molec_density / old_molec_density[:,0])
+        self.h2o_molec_density_background = np.tile(self.h2o_1D[:,None],(1,self.grid.nx))
+        # VMR should be conserved
+        molec_density_ratio = self.air_molec_density_2D/old_molec_density
+        self.h2o_molec_density *= molec_density_ratio
+        # Advection matrices need to be recomputed (horizontal velocities changed)
+        self.stored_dt = None
+
     def set_temperatures(self):
-        # T_mid is the temperature at the cell mid-points
+        # T_mid is the temperature at the cell (pressure) mid-points
         # T_mean is the mass-weighted mean temperature in each cell
         # In practice these are nearly identical
         self.T_mid = self.grid.y_mid * self.lapse_m + self.T_ref
@@ -94,16 +134,19 @@ class met_obj:
         self.air_mass_density = np.zeros(self.grid.shape) # kg/m3
         # Include conversion of pressures from hPa to Pa
         self.air_mass_density = 100.0 * (self.p_edge[:-1] - self.p_edge[1:])/(
-            self.grid.dy * g0)
+            self.grid.dy_vec * g0)
         self.air_molec_density = (self.air_mass_density / molar_mass_air) * avogadro * 1.0e-6 # molec/cm3
     
+    def pressures_to_altitudes(self,p):
+        # Expects pressure to be in Pa
+        return (self.T_ref/self.lapse_m) * (np.power(
+                p/(100.0*self.p_ref),-1.0*R_universal*self.lapse_m/
+                (molar_mass_air * g0)) - 1)
+
     # Sanity checks
     def check_altitudes(self):
         # Test to verify that the altitudes transform correctly back to pressures
-        z = (self.T_ref/self.lapse_m) * (np.power(
-            self.p_edge/self.p_ref,-1.0*R_universal*self.lapse_m/
-            (molar_mass_air * g0)) - 1)
-        return z
+        return self.pressures_to_altitudes(self.p_edge * 100.0)
     
     # Ways to get properties at given altitudes    
     def pressure_sample(self,y):
@@ -156,6 +199,13 @@ class met_obj:
         rhi = self.relative_humidity_ice
         return (rhi - 1.0) * self.h2o_mass / rhi
     
+    def updraft_to_omega(self,updraft_cm_s):
+        # Convert an updraft (in cm/s) at the reference
+        # pressure into a pressure velocity (in Pa/s)
+        # dp/dt = dp/dz * dz/dt = -rho * g * dz/dt
+        rho = 100.0 * self.p_ref * molar_mass_air / (R_universal * self.T_ref)
+        return -1.0 * rho * g0 * (0.01 * updraft_cm_s) # Convert to m/s
+
     def prep_advection(self,dt):
         # Semi-Lagrangian, first-order
         #print('Generating regridders')
@@ -349,8 +399,8 @@ class aerosol:
             return
         
         # Map the clusters to the grid boxes
-        x_idx = self.x_idx(met.grid) #np.floor((self.x - met.grid.x_edge[0])/met.grid.dx).astype(int)
-        y_idx = self.y_idx(met.grid) #np.floor((self.y - met.grid.y_edge[0])/met.grid.dy).astype(int)
+        x_idx = self.x_idx(met.grid)
+        y_idx = self.y_idx(met.grid)
         cluster_mass0 = self.cluster_mass # kg per cluster
 
         if share_saturation:
@@ -417,8 +467,8 @@ class aerosol:
             return
         
         # Map the clusters to the grid boxes
-        x_idx = self.x_idx(met.grid) #np.floor((self.x - met.grid.x_edge[0])/met.grid.dx).astype(int)
-        y_idx = self.y_idx(met.grid) #np.floor((self.y - met.grid.y_edge[0])/met.grid.dy).astype(int)
+        x_idx = self.x_idx(met.grid)
+        y_idx = self.y_idx(met.grid)
         h2o_local = met.available_water_mass
         water_change = np.zeros(met.grid.shape)
         old_cluster_mass = self.cluster_mass
@@ -490,7 +540,9 @@ class aerosol:
         return np.floor((self.x - grid.x_edge[0])/grid.dx).astype(int)
     
     def y_idx(self,grid):
-        return np.floor((self.y - grid.y_edge[0])/grid.dy).astype(int)
+        # Vertical spacing can be non-uniform
+        #return np.floor((self.y - grid.y_edge[0])/grid.dy).astype(int)
+        return (np.searchsorted(grid.y_edge,self.y)-1).astype(int)
     
     def cull_evaporated(self):
         live = np.logical_and(self.radius > 0.0,self.y > self.y_boundary)
@@ -536,6 +588,7 @@ class simulator_obj:
         self.bin_edges = None
         self.iwc_stored = []
         self.x_stored = []
+        self.y_stored = []
         self.n_stored = []
         self.rhi_stored = []
         self.area_stored = []
@@ -550,7 +603,7 @@ class simulator_obj:
             dt = self.dt_default
         if self.aerosol.n_clusters > 0:
             dt_sum = 0.0
-            dy = self.met.grid.dy
+            dy = np.min(self.met.grid.dy_vec)
             n_subcycles = 0
             while dt_sum < dt and self.aerosol.n_clusters > 0:
                 self.aerosol.v = self.aerosol.calc_fall_speed(self.met)
@@ -570,6 +623,13 @@ class simulator_obj:
                 n_subcycles += 1
             # Horizontal advection (aerosol and water move together)
             self.aerosol.advect(self.met,dt)
+            # Updrafts/subsidence
+            if np.abs(self.met.omega) > 0:
+                # Get p at aerosol
+                p_before = self.met.pressure_sample(self.aerosol.y) * 100.0 # Pa
+                delta_p = self.met.omega * dt
+                self.met.apply_updraft(dt)
+                self.aerosol.y = self.met.pressures_to_altitudes(p_before + delta_p)
             #TODO: Diffusion and turbulent dispersion
         self.t += dt
     
@@ -636,6 +696,7 @@ class simulator_obj:
                         self.rhi_stored.append(self.met.relative_humidity_ice.copy())
                     if store_iwc or store_rhi:
                         self.x_stored.append(self.met.grid.x_edge[0])
+                        self.y_stored.append(self.met.grid.y_mid.copy())
                     self.mass_stored.append(np.sum(self.aerosol.cluster_mass)) # kg ice/m
                     self.n_stored.append(self.aerosol.n_clusters*self.aerosol.crystals_per_cluster) # #/m
                     self.area_stored.append(self.aerosol.surface_area) # m2
@@ -783,7 +844,8 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
                sinking_loss_factor=0.0,init_lognormal=True,
                lognorm_standard_deviation=1.5,
                flight_velocity: float=250.0,
-               fuel_rate: float=3.0):
+               fuel_rate: float=3.0,
+               sanity_check: bool=True):
     x_range = [-1500,1500]
     y_range = [min(-1.2 * layer_depth,-1*(500+layer_depth)),200]
     #soot_ei = 2.8e14 # particles/kg
@@ -799,6 +861,9 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
     m_init = ((4.0/3.0) * np.pi * 997.0 * r_init * r_init * r_init) + (fuel_water/n_crystals)
     r_init_modified = np.cbrt(3.0*m_init/(4.0*np.pi*997.0))
 
+    if sanity_check:
+        assert lapse_rate < 0, f'Positive lapse rate ({lapse_rate} K/km)'
+        assert np.abs(lapse_rate) < 50, f'Lapse rate too large ({lapse_rate} K/km)'
     grid_opts = dict(x_range=x_range, dx=dx, y_range=y_range, dy=dy)
     met_opts = dict(p_ref=p_flight,T_ref=reference_temperature,lapse=lapse_rate,
                   layer_depth=layer_depth,layer_rhi=layer_rhi,subsat_rhi=subsat_rhi,
