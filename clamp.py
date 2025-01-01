@@ -81,7 +81,11 @@ class met_obj:
         self.h2o_molec_density = np.tile(self.h2o_1D[:,None],
                                          (1,self.grid.nx))
         self.h2o_molec_density_background = self.h2o_molec_density.copy()
+        self.reset_rhi()
     
+    def reset_rhi(self):
+        self.__rhi = None
+
     def apply_updraft(self,dt):
         old_molec_density = self.air_molec_density_2D.copy()
         # Total pressure change in Pa
@@ -104,6 +108,8 @@ class met_obj:
         self.h2o_molec_density *= molec_density_ratio
         # Advection matrices need to be recomputed (horizontal velocities changed)
         self.stored_dt = None
+        # Force recomputation of RHi on next request
+        self.reset_rhi()
 
     def set_temperatures(self):
         # T_mid is the temperature at the cell (pressure) mid-points
@@ -184,8 +190,10 @@ class met_obj:
     @property
     def relative_humidity_ice(self):
         # Returns RHi as a fraction
-        p_h2o = (self.h2o_molec_density / self.air_molec_density_2D) * self.p_mid_2D * 100.0 # Pa
-        return p_h2o / np.tile(self.p_sat_ice[:,None],(1,self.grid.nx))
+        if self.__rhi is None:
+            p_h2o = (self.h2o_molec_density / self.air_molec_density_2D) * self.p_mid_2D * 100.0 # Pa
+            self.__rhi = p_h2o / np.tile(self.p_sat_ice[:,None],(1,self.grid.nx))
+        return self.__rhi
     
     @property
     def h2o_mass(self):
@@ -265,10 +273,6 @@ class met_obj:
                                          shape=(nx,nx))
             regridders.append(csr)
     
-    #def advect_h2o(self,*args,**kwargs):
-    #    #return self.advect_h2o_simple(*args,**kwargs)
-    #    return self.advect_h2o_sparse(*args,**kwargs)
-
     def advect_h2o(self,dt):
         wind_speed = self.shear * self.grid.y_mid
         dx = self.grid.dx        
@@ -301,12 +305,16 @@ class met_obj:
                 self.h2o_molec_density[i_y,:] = np.flip(new_h2o).copy()
             else:
                 self.h2o_molec_density[i_y,:] = new_h2o.copy()
+        # Force recomputation of RHi on next request
+        self.reset_rhi()
 
     def advect_h2o_sparse(self,dt):
         if self.stored_dt is None or self.stored_dt != dt:
             self.prep_advection(dt)
         for i_y in range(self.grid.ny):
             self.h2o_molec_density[i_y,:] = self.h2o_molec_density[i_y,:] * self.regridders[i_y]
+        # Force recomputation of RHi on next request
+        self.reset_rhi()
 
 # Explicitly simulate crystal clusters
 class aerosol:
@@ -497,6 +505,10 @@ class aerosol:
         # Make sure that the water uptake is propagated back to the met field!
         # Change from kg -> mol -> molec -> molec/m3 -> molec/cm3 (NB: always unit depth)
         met.h2o_molec_density += water_change
+        
+        # Force recomputation of RHi on next request
+        met.reset_rhi()
+
         # Get rid of any particles which have hit a radius of zero
         self.cull_evaporated()
     
@@ -542,6 +554,8 @@ class aerosol:
         # Change from kg -> mol -> molec -> molec/m3 -> molec/cm3 (NB: always unit depth)
         water_change *= avogadro * 1.0e-6 / (molar_mass_water * met.grid.area)
         met.h2o_molec_density += water_change
+        # Force recomputation of RHi on next request
+        met.reset_rhi()
         # Get rid of any particles which have hit a radius of zero
         self.cull_evaporated()
     
@@ -794,6 +808,7 @@ class simulator_obj:
         self.met.h2o_molec_density_background = np.tile(self.met.h2o_1D[:,None],(1,self.met.grid.nx))
         # Reset the advection arrays
         self.met.stored_dt = None
+        self.met.reset_rhi()
 
     def save(self,fname):
         t = np.asarray(self.t_stored)
