@@ -49,7 +49,7 @@ class grid_obj:
             self.area[i_y,:] = self.dx * self.dy_vec[i_y]
 
 class met_obj:
-    def __init__(self,grid,T_ref,lapse,layer_depth,layer_rhi,subsat_rhi,p_ref,shear,omega=0.0):
+    def __init__(self,grid,T_ref,lapse,layer_depth,layer_rhi,subsat_rhi,p_ref,shear,updraft_cm_s=0.0):
         self.T_ref = T_ref # K
         self.lapse = lapse # K/km, positive = up (i.e. this should be negative in most cases)
         self.lapse_m = lapse * 1.0e-3 # K/m
@@ -64,7 +64,8 @@ class met_obj:
         p_mid_Pa = self.p_mid * 1.0e2
         self.grid.y_mid = self.pressures_to_altitudes(self.p_mid * 100.0)
         self.shear = shear # m/s/m
-        self.omega = omega
+        # Convert from cm/s (updraft) to Pa/s
+        self.omega = self.updraft_to_omega(updraft_cm_s)
         # Indicate that advection matrices will need to be set up
         self.stored_dt = None
 
@@ -844,7 +845,7 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
                sinking_loss_factor=0.0,init_lognormal=True,
                lognorm_standard_deviation=1.5,
                flight_velocity: float=250.0,
-               fuel_rate: float=3.0,
+               fuel_rate: float=3.0, updraft_cm_s: float=0.0,
                sanity_check: bool=True):
     x_range = [-1500,1500]
     y_range = [min(-1.2 * layer_depth,-1*(500+layer_depth)),200]
@@ -867,7 +868,7 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
     grid_opts = dict(x_range=x_range, dx=dx, y_range=y_range, dy=dy)
     met_opts = dict(p_ref=p_flight,T_ref=reference_temperature,lapse=lapse_rate,
                   layer_depth=layer_depth,layer_rhi=layer_rhi,subsat_rhi=subsat_rhi,
-                  shear=shear)
+                  shear=shear, updraft_cm_s=updraft_cm_s)
     aerosol_opts = dict(n_crystals=n_crystals,plume_width=plume_width,plume_depth=plume_depth,
                         n_clusters=n_clusters,diffusion_limited=diffusion_limited,
                         use_predictor_corrector_for_growth=use_predictor_corrector_for_growth,
