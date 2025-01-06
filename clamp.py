@@ -832,9 +832,11 @@ class simulator_obj:
     def animate_iwc(self,*args,**kwargs):
         return self.animate_gridded('IWC',*args,**kwargs)
     
-    def animate_gridded(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False):
+    def animate_gridded(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False,x_blur=None,y_blur=None):
         import matplotlib.pyplot as plt
         import matplotlib.animation
+        if x_blur is not None or y_blur is not None:
+            import scipy.ndimage
         if quantity.lower() == 'iwc':
             clim_min = 0
             data = self.iwc_stored
@@ -845,6 +847,18 @@ class simulator_obj:
             data = self.rhi_stored
             mult = 100.0
             label = 'RH$_i$, %'
+        if x_blur is not None:
+            # Does not change the underlying data structure
+            data_new = []
+            for unwrapped_data in data:
+                data_new.append(scipy.ndimage.gaussian_filter1d(unwrapped_data.copy(),sigma=x_blur,axis=1,order=0,mode='reflect'))
+            data = data_new
+        if y_blur is not None:
+            # Does not change the underlying data structure
+            data_new = []
+            for unwrapped_data in data:
+                data_new.append(scipy.ndimage.gaussian_filter1d(unwrapped_data.copy(),sigma=y_blur,axis=0,order=0,mode='reflect'))
+            data = data_new
         im_args = {}
         if clim is None:
             clim = [clim_min,mult*max([np.max(i) for i in data])]
