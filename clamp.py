@@ -832,11 +832,13 @@ class simulator_obj:
     def animate_iwc(self,*args,**kwargs):
         return self.animate_gridded('IWC',*args,**kwargs)
     
-    def animate_gridded(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False,x_blur=None,y_blur=None):
+    def animate_gridded(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False,x_blur=None,y_blur=None,show_hull=False):
         import matplotlib.pyplot as plt
         import matplotlib.animation
         if x_blur is not None or y_blur is not None:
             import scipy.ndimage
+        if show_hull:
+            import scipy.spatial
         if quantity.lower() == 'iwc':
             clim_min = 0
             data = self.iwc_stored
@@ -883,6 +885,7 @@ class simulator_obj:
             ax.set_ylim(ylim)
         if cmap is not None:
             im.set_cmap(cmap)
+        n_hull_failures = 0
         def animate(i):
             unwrapped_data = data[i]
             i_first = int((self.x_stored[i] - xe[0])/self.met.grid.dx)
@@ -893,11 +896,143 @@ class simulator_obj:
             n_hours = np.floor(t/3600.0)
             n_min = np.floor((t - (n_hours*3600.0))/60.0)
             ax.set_title(f'Time: {n_hours:2.0f}h{n_min:2.0f}m')
+            if show_hull:
+                for line in ax.get_lines():
+                    line.remove()
+                y_idx, x_idx = np.nonzero(unwrapped_data)
+                dx = self.met.grid.dx
+                x = self.x_stored[i] + (dx/2) + (x_idx*dx)
+                y = self.met.grid.y_mid[y_idx]
+                n_points = len(y)
+                if n_points > 2:
+                    points = np.zeros((n_points,2))
+                    points[:,0] = np.asarray(x)
+                    points[:,1] = np.asarray(y)
+                    try:
+                        hull = scipy.spatial.ConvexHull(points)
+                        for simplex in hull.simplices:
+                            ax.plot(x[simplex],y[simplex],'--k')
+                    except:
+                        n_hull_failures += 1
         ani = matplotlib.animation.FuncAnimation(f,animate,frames=len(data))
         # Write the following two lines to then actually show the animation
         # from IPython.display import HTML
         # HTML(ani.to_jshtml())
         plt.close(f)
+        if n_hull_failures > 0:
+            print(f'Failed to generate a convex hull {n_hull_failures:d} of {len(data):d} frames')
+            if (n_hull_failures/len(data) > 0.1):
+                print('WARNING: Failure rate is anomalously high')
+        return ani
+    
+    def animate_meshed(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False):
+        import matplotlib.pyplot as plt
+        import matplotlib.animation
+        from matplotlib.tri import Triangulation, TriAnalyzer, UniformTriRefiner
+        if quantity.lower() == 'iwc':
+            clim_min = 0
+            data = self.iwc_stored
+            mult = 1.0e-3 # kg/m3 -> g/cm3
+            label = 'IWC, g/cm$^3$'
+        elif quantity.lower() == 'rhi':
+            clim_min = 90
+            data = self.rhi_stored
+            mult = 100.0
+            label = 'RH$_i$, %'
+        im_args = {}
+        if clim is None:
+            clim = [clim_min,1.05*mult*max([np.max(i) for i in data])]
+            if log_color:
+                clim[0] = 1.0e-10
+        if log_color:
+            from matplotlib.colors import LogNorm
+            im_args = {'norm': LogNorm(vmin=clim[0], vmax=clim[1])}
+            #n_levels = 101
+            pow_lo = np.fix(np.log10(clim[0]))
+            pow_hi = np.ceil(np.log10(clim[-1]))
+            increment = 0.1
+            levels_exp = np.arange(pow_lo,pow_hi+(increment/2),increment)
+            levels = np.power(10.0,levels_exp)
+        else:
+            n_levels = 101
+            levels = np.linspace(clim[0],clim[-1],n_levels)
+        subdiv = 0 # Larger will give a smoother plot, but at the expense of 
+        
+        f, ax = plt.subplots()
+        ax.set_facecolor(plt.colormaps[cmap](0))
+        
+        # Fill with a default value for columns which aren't yet initialized
+        if xlim is None:
+            xe = self.met.grid.x_edge
+            xlim = [xe[0],xe[-1]]
+        if ylim is None:
+            ye = self.met.grid.y_edge
+            ylim = [ye[0],ye[-1]]
+        
+        contour_container = []
+        n_failures = 0
+        
+        def generate_contours(i):
+            unwrapped_data = data[i] * mult
+            #n = unwrapped_data.shape[1]
+            t = self.t_stored[i]
+            n_hours = np.floor(t/3600.0)
+            n_min = np.floor((t - (n_hours*3600.0))/60.0)
+            ax.set_title(f'Time: {n_hours:2.0f}h{n_min:2.0f}m')
+            
+            for C in contour_container:
+                for coll in C.collections: 
+                    coll.remove()
+            for i_container in range(len(contour_container)):
+                contour_container.pop()
+                
+            y_idx, x_idx = np.nonzero(unwrapped_data)
+            dx = self.met.grid.dx
+            x = self.x_stored[i] + (dx/2) + (x_idx*dx)
+            y = self.met.grid.y_mid[y_idx]
+            n_points = len(x)
+            if n_points < 3:
+                return
+            
+            try:
+                vals = unwrapped_data[(y_idx,x_idx)]
+
+                tri = Triangulation(x, y)
+                #ntri = tri.triangles.shape[0]
+                #ax.triplot(tri,color='0.7')
+
+                refiner = UniformTriRefiner(tri)
+                tri_refi, z_test_refi = refiner.refine_field(vals, subdiv=subdiv)
+                z_test_refi[z_test_refi<clim[0]] = clim[0]*0.1
+
+                #levels = np.linspace(0,30,8)
+                C = ax.tricontourf(tri_refi, z_test_refi, levels=levels, cmap=cmap, **im_args)
+                contour_container.append(C)
+            except:
+                n_failures += 1
+            return C
+        
+        im = generate_contours(0)
+        #im = ax.pcolormesh(xe,self.met.grid.y_edge,current_data,**im_args)
+        cb = plt.colorbar(im,ax=ax,orientation='vertical')
+        cb.set_label(label)
+        im.set_clim(clim)
+        if xlim is not None:
+            ax.set_xlim(xlim)
+        if ylim is not None:
+            ax.set_ylim(ye[0],ye[-1])
+        if cmap is not None:
+            im.set_cmap(cmap)
+        
+        ani = matplotlib.animation.FuncAnimation(f,generate_contours,frames=len(data))
+        
+        plt.close(f)
+        if n_failures > 0:
+            print(f'{n_failures} of {len(data)} frames could not be plotted')
+        # Write the following two lines to then actually show the animation
+        # from IPython.display import HTML
+        # HTML(ani.to_jshtml())
+        
         return ani
 
 def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_seed=None,
