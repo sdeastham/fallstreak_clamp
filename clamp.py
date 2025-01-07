@@ -333,6 +333,7 @@ class aerosol:
         
         # These will need to be updated
         self.n_clusters = n_clusters_int
+        self.cluster_ids = np.arange(n_clusters_int)
         self.radius = np.zeros(n_clusters_int) + r_init # 1 nm initial size
         self.x = (rng.random(n_clusters_int) - 0.5) * plume_width
         self.y = (rng.random(n_clusters_int) - 1.0) * plume_depth
@@ -602,6 +603,7 @@ class aerosol:
         self.x = self.x[live]
         self.y = self.y[live]
         self.n_clusters = len(self.x)
+        self.cluster_ids = self.cluster_ids[live]
         
     def map_to_iwc(self,grid):
         # Returns ice water content, gridded, in kg/m3
@@ -613,9 +615,53 @@ class aerosol:
             iwc[y,x] += m
         return iwc/grid.area # kg -> kg/m3
 
+class point_data_obj:
+    def __init__(self,aerosol_pop: aerosol,n_t: int=1000):
+        assert n_t >= 1, 'Initial time count must be positive'
+        n_pts = aerosol_pop.n_clusters
+        self.t = np.zeros(n_t) + np.nan
+        self.crystals_per_cluster = np.zeros(n_t) + np.nan
+        self.x = np.zeros((n_t,n_pts)) + np.nan
+        self.y = np.zeros((n_t,n_pts)) + np.nan
+        self.radius = np.zeros((n_t,n_pts)) + np.nan
+        self.rhi = np.zeros((n_t,n_pts)) + np.nan
+        self.i_store = 0
+        self.n_max = n_t
+    
+    def store(self,t,aerosol,met):
+        # Append data to the array
+        i = self.i_store
+        # If we are going
+        if i >= self.n_max:
+            for var in ['t','crystals_per_cluster','x','y','radius','rhi']:
+                self.extend(var,i*2)
+            self.n_max = i*2
+        self.t[i] = t
+        self.crystals_per_cluster[i] = aerosol.crystals_per_cluster
+        x = aerosol.x
+        y = aerosol.y
+        self.x[i,aerosol.cluster_ids] = x
+        self.y[i,aerosol.cluster_ids] = y
+        self.radius[i,aerosol.cluster_ids] = aerosol.radius
+        n = aerosol.n_clusters
+        x_idx = aerosol.x_idx(met.grid)
+        y_idx = aerosol.y_idx(met.grid)
+        self.rhi[i,aerosol.cluster_ids] = met.relative_humidity_ice[(y_idx,x_idx)]
+        self.i_store += 1
+    
+    def extend(self,var,n_new):
+        n_old = self.n_max
+        old_data = getattr(self,var)
+        new_shape = list(old_data.shape)
+        new_shape[0] = n_new
+        new_data = np.zeros(new_shape) + np.nan
+        new_data[:n_old,...] = old_data[:,...]
+        setattr(self,var,new_data)
+    
 class simulator_obj:
     def __init__(self,grid_opts,met_opts,aerosol_opts,rng_seed=None,dt_default=60.0,
-                 share_initial_water=True,init_lognormal=True,lognorm_standard_deviation=1.5):
+                 share_initial_water=True,init_lognormal=True,lognorm_standard_deviation=1.5,
+                 store_point_timeseries: bool=False):
         # Need this to establish the aerosol population
         self.rng = np.random.default_rng(rng_seed)
         
@@ -624,6 +670,7 @@ class simulator_obj:
         aerosol_pop = aerosol(**aerosol_opts,rng=self.rng)
         
         # Force all available water to be taken up by just simulating a full hour of growth
+        # without allowing the aerosol to settle
         if share_initial_water:
             aerosol_pop.grow(met,3600.0)
         if init_lognormal:
@@ -644,6 +691,19 @@ class simulator_obj:
         self.n_stored = []
         self.rhi_stored = []
         self.area_stored = []
+        self.store_points = store_point_timeseries
+        if self.store_points:
+            self.points_stored = point_data_obj(aerosol_pop,n_t=200)
+    
+    # The x edges change over time; these functions allow the stored x edges
+    # to be derived at any time easily
+    def get_x_edge(self,i_time):
+        nx = self.iwc_stored[i_time].shape[1]
+        return self.x_stored[i_time] + (self.met.grid.dx*np.arange(nx+1))
+    
+    def get_x_mid(self,i_time):
+        xe = self.get_x_edge(i_time)
+        return (xe[1:] + xe[:-1])/2.0
     
     @property
     def integrated_surface_area(self):
@@ -752,6 +812,8 @@ class simulator_obj:
                     self.mass_stored.append(np.sum(self.aerosol.cluster_mass)) # kg ice/m
                     self.n_stored.append(self.aerosol.n_clusters*self.aerosol.crystals_per_cluster) # #/m
                     self.area_stored.append(self.aerosol.surface_area) # m2
+                    if self.store_points:
+                        self.points_stored.store(t,self.aerosol,self.met)
                     next_store += dt_store
                 # Halt the simulation if no crystal clusters remain
                 if self.aerosol.n_clusters == 0:
@@ -1047,7 +1109,8 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
                lognorm_standard_deviation=1.5,
                flight_velocity: float=250.0,
                fuel_rate: float=3.0, updraft_cm_s: float=0.0,
-               sanity_check: bool=True):
+               sanity_check: bool=True,
+               store_point_timeseries: bool=False):
     x_range = [-1500,1500]
     y_range = [min(-1.2 * layer_depth,-1*(500+layer_depth)),200]
     #soot_ei = 2.8e14 # particles/kg
@@ -1076,4 +1139,5 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
                         r_init=r_init_modified,y_boundary=y_range[0])
     return simulator_obj(grid_opts,met_opts,aerosol_opts,rng_seed=rng_seed,dt_default=time_step,
                          share_initial_water=share_initial_water,init_lognormal=init_lognormal,
-                         lognorm_standard_deviation=lognorm_standard_deviation)
+                         lognorm_standard_deviation=lognorm_standard_deviation,
+                         store_point_timeseries=store_point_timeseries)
