@@ -694,7 +694,6 @@ class history_data_obj:
         self.x[i,aerosol_pop.cluster_ids] = x
         self.y[i,aerosol_pop.cluster_ids] = y
         self.radius[i,aerosol_pop.cluster_ids] = aerosol_pop.radius
-        n = aerosol_pop.n_clusters
         x_idx = aerosol_pop.x_idx(met.grid)
         y_idx = aerosol_pop.y_idx(met.grid)
         self.rhi[i,aerosol_pop.cluster_ids] = met.relative_humidity_ice[(y_idx,x_idx)]
@@ -714,6 +713,13 @@ class history_data_obj:
     def integrated_surface_area(self):
         # This assumes a constant storage time step
         return np.sum(np.asarray(self.area[:self.i_store]) * np.median(np.diff(np.asarray(self.t[:self.i_store]))))
+    
+    @property
+    def cluster_mass(self):
+        # Return the total ice mass in each cluster, in kg/cluster
+        r = self.radius
+        mass = r * r * r * np.pi * (4.0/3.0) * 997.0 # t x N
+        return np.einsum('i,ij->ij',self.crystals_per_cluster,mass)
     
     # Methods
     #def save(self,fname):
@@ -936,6 +942,179 @@ class history_data_obj:
             im.set_cmap(cmap)
         
         ani = matplotlib.animation.FuncAnimation(f,generate_contours,frames=len(data))
+        
+        plt.close(f)
+        if n_failures > 0:
+            print(f'{n_failures} of {len(data)} frames could not be plotted')
+        # Write the following two lines to then actually show the animation
+        # from IPython.display import HTML
+        # HTML(ani.to_jshtml())
+        
+        return ani
+    
+    @staticmethod
+    def create_voronoi(x,y):
+        # Answer based on https://stackoverflow.com/a/30408825/2092484
+        def PolyArea(x,y):
+            return 0.5*np.abs(np.dot(x,np.roll(y,1))-np.dot(y,np.roll(x,1)))
+
+        import scipy.spatial
+        import matplotlib.path
+        # Create a Voronoi mesh from point data
+        # Add auxiliary data:
+        # --> Area of each point
+        # --> List of 
+        n = len(x)
+        points = np.zeros((n,2))
+        points[:,0] = x
+        points[:,1] = y
+        voronoi = scipy.spatial.Voronoi(points,incremental=False)
+        hull = scipy.spatial.ConvexHull(points,incremental=False)
+        x_hull = points[hull.vertices,0]
+        y_hull = points[hull.vertices,1]
+        xy_hull = np.zeros((len(x_hull),2))
+        xy_hull[:,0] = x_hull
+        xy_hull[:,1] = y_hull
+        hullpath = matplotlib.path.Path(xy_hull)
+        area = np.zeros(n) + np.nan
+        patch_vertices = []
+        for i_point in range(n):
+            i_region = voronoi.point_region[i_point]
+            if i_region < 0:
+                patch_vertices.append([])
+                continue
+            vtx_list = np.array(voronoi.regions[i_region])
+            if np.any(vtx_list < 0):
+                # Uses a vertex outside the diagram
+                patch_vertices.append([])
+                continue
+            # Check if any of the vertices are outside the convex hull
+            n_vtx = len(vtx_list)
+            xy = voronoi.vertices[vtx_list,:]
+            is_ok = np.all(hullpath.contains_points(xy))
+            if not is_ok:
+                patch_vertices.append([])
+                continue
+            area[i_point] = PolyArea(xy[:,0],xy[:,1])
+            patch_vertices.append(xy)
+        return voronoi, area, patch_vertices, xy_hull
+    
+    def animate_voronoi(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False):
+        import matplotlib.pyplot as plt
+        import matplotlib.animation
+        from matplotlib import collections
+        if quantity.lower() == 'iwc':
+            clim_min = 0
+            data = self.cluster_mass # kg/m depth/cluster; will need to divide by area in m2 to get kg/m3
+            mult = 1.0e-3 # kg/m3 -> g/cm3
+            label = 'IWC, g/cm$^3$'
+            divide_by_area = True
+        elif quantity.lower() == 'radius':
+            clim_min = 0
+            data = self.radius
+            mult = 1.0e6 # m -> um
+            label = 'Radius, µm'
+            divide_by_area=False
+        else:
+            raise ValueError(f'Voronoi animation not available for quantity {quantity}')
+        im_args = {}
+        if clim is None:
+            clim = [clim_min,1.05*mult*max([np.max(i) for i in data])]
+            if divide_by_area:
+                # Total guess!
+                scaling = 1e4
+                clim = [clim[0]/scaling,clim[1]/scaling]
+            if log_color:
+                clim[0] = 1.0e-10
+        if log_color:
+            from matplotlib.colors import LogNorm
+            im_args = {'norm': LogNorm(vmin=clim[0], vmax=clim[1])}
+            #n_levels = 101
+            pow_lo = np.fix(np.log10(clim[0]))
+            pow_hi = np.ceil(np.log10(clim[-1]))
+            increment = 0.1
+            levels_exp = np.arange(pow_lo,pow_hi+(increment/2),increment)
+            levels = np.power(10.0,levels_exp)
+        else:
+            n_levels = 101
+            levels = np.linspace(clim[0],clim[-1],n_levels)
+        
+        f, ax = plt.subplots()
+        ax.set_facecolor(plt.colormaps[cmap](0))
+        
+        if xlim is None:
+            xe = self.x_edge[-1]
+            xlim = [xe[0],xe[-1]]
+        if ylim is None:
+            ye = self.y_edge[-1]
+            ylim = [ye[0],ye[-1]]
+        
+        n_failures = 0
+        im_container = []
+        
+        def animate(i):
+            unwrapped_data = data[i,:] * mult
+            x = self.x[i,:]
+            y = self.y[i,:]
+            keep_data = np.logical_not(np.isnan(x))
+            x = x[keep_data]
+            y = y[keep_data]
+            unwrapped_data = unwrapped_data[keep_data]
+            t = self.t[i]
+            n_hours = np.floor(t/3600.0)
+            n_min = np.floor((t - (n_hours*3600.0))/60.0)
+            ax.set_title(f'Time: {n_hours:2.0f}h{n_min:2.0f}m')
+            
+            # Delete existing patches
+            for im in im_container:
+                im.remove()
+            for i_container in range(len(im_container)):
+                im_container.pop()
+                
+            # Need at least 4 points to generate a meaningful diagram
+            n_points = len(x)
+            if n_points < 4:
+                return
+            
+            try:
+                voronoi, area, patch_vertices, xy_hull = self.create_voronoi(x,y)
+                if divide_by_area:
+                    vals = unwrapped_data / area
+                else:
+                    vals = unwrapped_data
+                
+                vtx_list = []
+                val_list = []
+                for i_pt in range(n_points):
+                    pvi = patch_vertices[i_pt]
+                    if len(pvi) == 0 or np.isnan(vals[i_pt]):
+                        continue
+                    vtx_list.append(pvi)
+                    val_list.append(vals[i_pt])
+                # This sets up the actual polygons, but does not assign values
+                pc = collections.PolyCollection(vtx_list,linewidth=0)
+                # This assigns the values
+                pc.set_array(val_list)
+                im = ax.add_collection(pc)
+                im.set_clim(clim)
+                im_container.append(im)
+            except:
+                n_failures += 1
+            return im
+            
+        
+        im = animate(0)
+        cb = plt.colorbar(im,ax=ax,orientation='vertical')
+        cb.set_label(label)
+        im.set_clim(clim)
+        if xlim is not None:
+            ax.set_xlim(xlim)
+        if ylim is not None:
+            ax.set_ylim(ye[0],ye[-1])
+        if cmap is not None:
+            im.set_cmap(cmap)
+        
+        ani = matplotlib.animation.FuncAnimation(f,animate,frames=len(data))
         
         plt.close(f)
         if n_failures > 0:
