@@ -630,7 +630,8 @@ class history_data_obj:
         
         self.vars_0d += ['t','n_total','mass','area']
         self.vars_1d_variable += ['x_edge','y_edge']
-        self.vars_2d_variable += ['iwc_grid','rhi_grid']
+        #self.vars_2d_variable += ['iwc_grid','rhi_grid']
+        self.vars_2d_variable += ['rhi_grid']
         self.store_point_timeseries = store_point_timeseries
         if self.store_point_timeseries:
             self.vars_p += ['x','y','radius','rhi']
@@ -706,6 +707,26 @@ class history_data_obj:
         new_shape[0] = n_new
         new_data = np.zeros(new_shape) + np.nan
         new_data[:n_old,...] = old_data[:,...]
+        setattr(self,var,new_data)
+        
+    def clip_all(self):
+        # Clips off the unused elements of the arrays
+        # Only bother if there is actually some dead
+        # wood
+        if self.i_store <= self.n_max:
+            assert np.any(np.isnan(self.t),'i_store <= n_max but no NaN values in time')
+            for var in self.vars_0d + self.vars_p:
+                self.clip(var)
+            self.n_max = self.i_store-1
+    
+    def clip(self,var):
+        # Trunacte the data to just the most recent value
+        n_old = self.i_store - 1
+        old_data = getattr(self,var)
+        new_shape = list(old_data.shape)
+        new_shape[0] = n_old
+        new_data = np.zeros(new_shape) + np.nan
+        new_data[...] = old_data[:n_old,...]
         setattr(self,var,new_data)
     
     # Derived quantities
@@ -884,6 +905,7 @@ class history_data_obj:
         
         contour_container = []
         n_failures = 0
+        use_refined = False
         
         def generate_contours(i):
             unwrapped_data = data[i] * mult
@@ -914,16 +936,19 @@ class history_data_obj:
             try:
                 vals = unwrapped_data[(y_idx,x_idx)]
 
-                tri = Triangulation(x, y)
-                #ntri = tri.triangles.shape[0]
-                #ax.triplot(tri,color='0.7')
+                if use_refined:
+                    tri = Triangulation(x, y)
+                    #ntri = tri.triangles.shape[0]
+                    #ax.triplot(tri,color='0.7')
 
-                refiner = UniformTriRefiner(tri)
-                tri_refi, z_test_refi = refiner.refine_field(vals, subdiv=subdiv)
-                z_test_refi[z_test_refi<clim[0]] = clim[0]*0.1
+                    refiner = UniformTriRefiner(tri)
+                    tri_refi, z_test_refi = refiner.refine_field(vals, subdiv=subdiv)
+                    z_test_refi[z_test_refi<clim[0]] = clim[0]*0.1
 
-                #levels = np.linspace(0,30,8)
-                C = ax.tricontourf(tri_refi, z_test_refi, levels=levels, cmap=cmap, **im_args)
+                    #levels = np.linspace(0,30,8)
+                    C = ax.tricontourf(tri_refi, z_test_refi, levels=levels, cmap=cmap, **im_args)
+                else:
+                    C = ax.tricontourf(x,y,vals,levels=levels,cmap=cmap,**im_args)
                 contour_container.append(C)
             except:
                 n_failures += 1
@@ -1115,6 +1140,106 @@ class history_data_obj:
             im.set_cmap(cmap)
         
         ani = matplotlib.animation.FuncAnimation(f,animate,frames=len(data))
+        
+        plt.close(f)
+        if n_failures > 0:
+            print(f'{n_failures} of {len(data)} frames could not be plotted')
+        # Write the following two lines to then actually show the animation
+        # from IPython.display import HTML
+        # HTML(ani.to_jshtml())
+        
+        return ani
+    
+    def animate_meshed_points(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False):
+        import matplotlib.pyplot as plt
+        import matplotlib.animation
+        from matplotlib import collections
+        if quantity.lower() == 'radius':
+            clim_min = 0
+            data = self.radius
+            mult = 1.0e6 # m -> um
+            label = 'Radius, µm'
+        else:
+            raise ValueError(f'Point-mesh animation not available for quantity {quantity}')
+        im_args = {}
+        if clim is None:
+            clim = [clim_min,1.05*mult*max([np.max(i) for i in data])]
+            if divide_by_area:
+                # Total guess!
+                scaling = 1e4
+                clim = [clim[0]/scaling,clim[1]/scaling]
+            if log_color:
+                clim[0] = 1.0e-10
+        if log_color:
+            from matplotlib.colors import LogNorm
+            im_args = {'norm': LogNorm(vmin=clim[0], vmax=clim[1])}
+            #n_levels = 101
+            pow_lo = np.fix(np.log10(clim[0]))
+            pow_hi = np.ceil(np.log10(clim[-1]))
+            increment = 0.1
+            levels_exp = np.arange(pow_lo,pow_hi+(increment/2),increment)
+            levels = np.power(10.0,levels_exp)
+        else:
+            n_levels = 101
+            levels = np.linspace(clim[0],clim[-1],n_levels)
+        
+        f, ax = plt.subplots()
+        ax.set_facecolor(plt.colormaps[cmap](0))
+        
+        if xlim is None:
+            xe = self.x_edge[-1]
+            xlim = [xe[0],xe[-1]]
+        if ylim is None:
+            ye = self.y_edge[-1]
+            ylim = [ye[0],ye[-1]]
+        
+        contour_container = []
+        n_failures = 0
+        
+        def generate_contours(i):
+            unwrapped_data = data[i,:] * mult
+            x = self.x[i,:]
+            y = self.y[i,:]
+            keep_data = np.logical_not(np.isnan(x))
+            x = x[keep_data]
+            y = y[keep_data]
+            unwrapped_data = unwrapped_data[keep_data]
+            t = self.t[i]
+            n_hours = np.floor(t/3600.0)
+            n_min = np.floor((t - (n_hours*3600.0))/60.0)
+            ax.set_title(f'Time: {n_hours:2.0f}h{n_min:2.0f}m')
+            
+            for C in contour_container:
+                for coll in C.collections: 
+                    coll.remove()
+            for i_container in range(len(contour_container)):
+                contour_container.pop()
+            
+            n_points = len(x)
+            if n_points < 3:
+                return
+            
+            try:
+                vals = unwrapped_data
+                C = ax.tricontourf(x,y,vals,levels=levels,cmap=cmap,**im_args)
+                contour_container.append(C)
+            except:
+                n_failures += 1
+            return C
+        
+        im = generate_contours(0)
+        #im = ax.pcolormesh(xe,self.met.grid.y_edge,current_data,**im_args)
+        cb = plt.colorbar(im,ax=ax,orientation='vertical')
+        cb.set_label(label)
+        im.set_clim(clim)
+        if xlim is not None:
+            ax.set_xlim(xlim)
+        if ylim is not None:
+            ax.set_ylim(ye[0],ye[-1])
+        if cmap is not None:
+            im.set_cmap(cmap)
+        
+        ani = matplotlib.animation.FuncAnimation(f,generate_contours,frames=len(data))
         
         plt.close(f)
         if n_failures > 0:
