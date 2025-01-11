@@ -1,0 +1,221 @@
+import numpy as np
+import os
+import scipy.sparse
+import atm_physics
+from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
+
+from clamp.aerosol import aerosol
+from clamp.met import met_obj
+from clamp.grid import grid_obj
+from clamp.history import history_data_obj
+
+# CLAMP
+# Contrail Layer Approximation using Multi-crystal Parcels
+class simulator_obj:
+    def __init__(self,grid_opts,met_opts,aerosol_opts,rng_seed=None,dt_default: float=60.0,
+                 share_initial_water=True,init_lognormal: bool=True,lognorm_standard_deviation: float=1.5,
+                 store_point_timeseries: bool=False):
+        # Need this to establish the aerosol population
+        self.rng = np.random.default_rng(rng_seed)
+        
+        grid = grid_obj(**grid_opts)
+        met = met_obj(grid,**met_opts)
+        aerosol_pop = aerosol(**aerosol_opts,rng=self.rng)
+        
+        # Force all available water to be taken up by just simulating a full hour of growth
+        # without allowing the aerosol to settle
+        if share_initial_water:
+            aerosol_pop.grow(met,3600.0)
+        if init_lognormal:
+            aerosol_pop.init_lognormal(standard_deviation=lognorm_standard_deviation)
+        
+        self.met = met
+        self.aerosol = aerosol_pop
+        self.t = 0
+        self.dt_default = dt_default # seconds
+        
+        # Storing the output - do not initialize yet
+        self.history = None
+    
+    def advance(self,dt=None,subcycle=True,extension_factor=10.0):
+        if dt is None:
+            dt = self.dt_default
+        if self.aerosol.n_clusters > 0:
+            dt_sum = 0.0
+            dy = np.min(self.met.grid.dy_vec)
+            n_subcycles = 0
+            while dt_sum < dt and self.aerosol.n_clusters > 0:
+                self.aerosol.v = self.aerosol.calc_fall_speed(self.met)
+                if subcycle:
+                    max_v = np.max(self.aerosol.v)
+                    dt_sub = min(dt - dt_sum,dy/max_v)
+                else:
+                    dt_sub = dt
+                # Safety valve - avoid tiny steps (also paranoid about
+                # some kind of floating point nonsense here)
+                if dt_sub < 1.0e-9:
+                    break
+                self.aerosol.settle(self.met,dt_sub,recompute_v=False)
+                self.check_grid(extension_factor=extension_factor)
+                self.aerosol.grow(self.met,dt_sub)
+                dt_sum += dt_sub
+                n_subcycles += 1
+            # Horizontal advection (aerosol and water move together)
+            self.aerosol.advect(self.met,dt)
+            # Updrafts/subsidence
+            if np.abs(self.met.omega) > 0:
+                # Get p at aerosol
+                p_before = self.met.pressure_sample(self.aerosol.y) * 100.0 # Pa
+                delta_p = self.met.omega * dt
+                self.met.apply_updraft(dt)
+                self.aerosol.y = self.met.pressures_to_altitudes(p_before + delta_p)
+            #TODO: Diffusion and turbulent dispersion
+        self.t += dt
+    
+    def run_case(self,dt_store=300,n_hours=12,n_bins=100,verbose=True,store_iwc=True,store_rhi=True,extension_factor=10.0):
+        try:
+            from tqdm import tqdm
+        except:
+            # Implement a simple progress indicator
+            from time import time
+            class tqdm:
+                def __init__(self,total,disable=False):
+                    self.total = total
+                    self.progress = 0
+                    self.update_pcg_freq = 10.0
+                    self.next_update_pcg = self.update_pcg_freq
+                    self.verbose = not disable
+                def __enter__(self):
+                    if self.verbose:
+                        print('Beginning simulation')
+                    self.t = time()
+                    self.n_last_update = 0
+                    return self
+                def update(self,n):
+                    self.progress += n
+                    if self.verbose and (100.0*self.progress/self.total) >= self.next_update_pcg:
+                        self.t_last = self.t
+                        self.t = time()
+                        t_per_iter = (self.t - self.t_last)/(self.progress - self.n_last_update)
+                        self.n_last_update = self.progress
+                        self.next_update_pcg += self.update_pcg_freq
+                        print(f' --> {self.progress/self.total:10.2%} complete ({t_per_iter:10.6f} s per iter)')
+                def __exit__(self,exception_type,exception_value,exception_traceback):
+                    if self.verbose:
+                        print('Simulation complete.')
+                
+        # Set up the storage object if it doesn't already exist
+        next_store = 0
+        n_store = int(np.ceil(n_hours * 3600/ dt_store))
+        if self.history is None:
+            self.history = history_data_obj(self.aerosol,store_point_timeseries=True,n_t=n_store+1)
+
+        with tqdm(total=n_hours*3600,disable=not verbose) as pbar:
+            while self.t < 3600 * n_hours:
+                t_prev = self.t
+                self.advance(extension_factor=extension_factor)
+                t = self.t
+                if t >= next_store:
+                    self.history.store(t,self.aerosol,self.met)
+                    next_store += dt_store
+                # Halt the simulation if no crystal clusters remain
+                if self.aerosol.n_clusters == 0:
+                    #self.hist_data = self.hist_data[:len(self.t_stored),:]
+                    pbar.update(int(n_hours*3600-t_prev))
+                    break
+                pbar.update(int(t-t_prev))
+        
+    def check_grid(self,x_buffer=5.0e3,extension_factor=10,check_rhi=True):
+        # x_buffer: minimum distance between the grid edge and the contrail
+        # extension_factor: multiple on x_buffer for the grid extension
+        
+        # Assume that we are OK in the vertical - only check horizontal
+        xe = self.met.grid.x_edge
+        # Have any aerosol particles reached the edge?
+        x = self.aerosol.x
+        x_min = np.min(x)
+        x_max = np.max(x)
+        if check_rhi:
+            # Has any water perturbation reached the edge?
+            rhi_delta = (np.sum(np.abs(self.met.h2o_molec_density - self.met.h2o_molec_density_background),axis=0)>1e10).nonzero()[0]
+            if len(rhi_delta) == 0:
+                rhi_x_max = x_max
+                rhi_x_min = x_min
+            else:
+                rhi_x_max = xe[rhi_delta[-1]+1]
+                rhi_x_min = xe[rhi_delta[0]]
+            expand_right = max(rhi_x_max,x_max) >= xe[-1] - x_buffer
+            expand_left = min(rhi_x_min,x_min) <= xe[0] + x_buffer
+        else:
+            expand_right = x_max >= xe[-1] - x_buffer
+            expand_left = x_min <= xe[0] + x_buffer
+        if not (expand_right or expand_left):
+            return
+        # If we got here, we have some expanding to do!
+        # Fortunately there's only one 2D field: water vapour
+        h2o_old = self.met.h2o_molec_density.copy()
+        x_range = [self.met.grid.x_edge[0],self.met.grid.x_edge[-1]]
+        # How many more cells would the buffer be?
+        # We need this to be an integer so that the old edges align
+        dx = self.met.grid.dx
+        n_new = int(np.ceil(extension_factor*x_buffer/dx))
+        x_buffer_rounded = dx * n_new
+        if expand_right:
+            x_range[1] += x_buffer_rounded
+        if expand_left:
+            x_range[0] -= x_buffer_rounded
+        old_nx = self.met.grid.nx
+        self.met.grid.update_x(x_range,dx,force_2d=True)
+        h2o_new = np.tile(self.met.h2o_1D[:,None],(1,self.met.grid.nx))
+        h2o_new[:,n_new:(n_new+old_nx)] = h2o_old.copy()
+        self.met.h2o_molec_density = h2o_new.copy()
+        # Regenerate the "background" H2O field
+        self.met.h2o_molec_density_background = np.tile(self.met.h2o_1D[:,None],(1,self.met.grid.nx))
+        # Reset the advection arrays
+        self.met.stored_dt = None
+        self.met.reset_rhi()
+
+def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_seed=None,
+               diffusion_limited=True,use_predictor_corrector_for_growth=True,
+               n_crystal_clusters: int=int(1e3),r_init: float=1.0e-9,
+               time_step: float=300.0, reference_temperature: float=200.0,
+               layer_rhi: float=110.0, subsat_rhi: float=40.0,
+               soot_ei: float=2.8e14, lapse_rate: float=-9.8,
+               plume_depth: float=300, plume_width: float=100,
+               share_initial_water: bool=True,
+               sinking_loss_factor=0.0,init_lognormal=True,
+               lognorm_standard_deviation=1.5,
+               flight_velocity: float=250.0,
+               fuel_rate: float=3.0, updraft_cm_s: float=0.0,
+               sanity_check: bool=True,
+               store_point_timeseries: bool=False):
+    x_range = [-1500,1500]
+    y_range = [min(-1.2 * layer_depth,-1*(500+layer_depth)),200]
+    #soot_ei = 2.8e14 # particles/kg
+    #flight_velocity = 250.0 # m/s
+    #fuel_rate = 3.0 # kg/s
+    ei_h2o = 1.25 # kg H2O/kg water
+    fuel_water = ei_h2o * fuel_rate / flight_velocity
+    #sinking_loss_factor = 0.0 # Loss due to vortex sinking
+    n_crystals = soot_ei * (1.0-sinking_loss_factor) * fuel_rate / flight_velocity # crystals/m
+    n_clusters = int(n_crystal_clusters) # Number of crystal clusters to track
+
+    # Add fuel water and recompute r_init
+    m_init = ((4.0/3.0) * np.pi * 997.0 * r_init * r_init * r_init) + (fuel_water/n_crystals)
+    r_init_modified = np.cbrt(3.0*m_init/(4.0*np.pi*997.0))
+
+    if sanity_check:
+        assert lapse_rate < 0, f'Positive lapse rate ({lapse_rate} K/km)'
+        assert np.abs(lapse_rate) < 50, f'Lapse rate too large ({lapse_rate} K/km)'
+    grid_opts = dict(x_range=x_range, dx=dx, y_range=y_range, dy=dy)
+    met_opts = dict(p_ref=p_flight,T_ref=reference_temperature,lapse=lapse_rate,
+                  layer_depth=layer_depth,layer_rhi=layer_rhi,subsat_rhi=subsat_rhi,
+                  shear=shear, updraft_cm_s=updraft_cm_s)
+    aerosol_opts = dict(n_crystals=n_crystals,plume_width=plume_width,plume_depth=plume_depth,
+                        n_clusters=n_clusters,diffusion_limited=diffusion_limited,
+                        use_predictor_corrector_for_growth=use_predictor_corrector_for_growth,
+                        r_init=r_init_modified,y_boundary=y_range[0])
+    return simulator_obj(grid_opts,met_opts,aerosol_opts,rng_seed=rng_seed,dt_default=time_step,
+                         share_initial_water=share_initial_water,init_lognormal=init_lognormal,
+                         lognorm_standard_deviation=lognorm_standard_deviation,
+                         store_point_timeseries=store_point_timeseries)

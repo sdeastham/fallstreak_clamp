@@ -3,10 +3,10 @@ import matplotlib.pyplot as plt
 import os
 from datetime import datetime, timedelta
 import importlib
-import clamp
 import copy
 
-importlib.reload(clamp)
+from clamp.simulator import simulator_obj, setup_case
+
 default_opts = dict(p_flight=200.0,shear=4.0e-3,dx=100,dy=10,layer_depth=500,rng_seed=None,
                     diffusion_limited=True,use_predictor_corrector_for_growth=True,
                     n_crystal_clusters=int(5e3),r_init=1.0e-9,
@@ -55,6 +55,6 @@ for temperature in temperature_vec:
 
                     print(sim_name)
                     #simulators[sim_name] = clamp.setup_case(**clamp_opts)
-                    simulator = clamp.setup_case(**clamp_opts)
+                    simulator = setup_case(**clamp_opts)
                     simulator.run_case(n_hours=24,dt_store=300)
-                    simulator.save(f_name)
+                    #simulator.save(f_name)
