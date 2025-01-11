@@ -57,15 +57,16 @@ class history_data_obj:
         self.mass[i] = np.sum(aerosol_pop.cluster_mass) # kg ice/m
         self.n_total[i] = aerosol_pop.n_clusters*aerosol_pop.crystals_per_cluster # #/m
         self.area[i] = aerosol_pop.surface_area # m2
-        
+
+        grid = met.grid
         # Variable-size 1D variables
         if self.store_iwc or self.store_rhi:
-            self.x_edge.append(met.grid.x_edge.copy())
-            self.y_edge.append(met.grid.y_edge.copy())
+            self.x_edge.append(grid.x_edge.copy())
+            self.y_edge.append(grid.y_edge.copy())
         
         # Variable-size 2D variables
         if self.store_iwc:
-            self.iwc_grid.append(aerosol_pop.map_to_iwc(met.grid))
+            self.iwc_grid.append(aerosol_pop.map_to_iwc(grid))
         if self.store_rhi:
             self.rhi_grid.append(met.relative_humidity_ice.copy())
             
@@ -77,6 +78,7 @@ class history_data_obj:
         self.i_store += 1
     
     def store_point_data(self,t,aerosol_pop: aerosol,met: met_obj):
+        grid = met.grid
         # Append data to the array
         i = self.i_store
         self.t[i] = t
@@ -86,8 +88,8 @@ class history_data_obj:
         self.x[i,aerosol_pop.cluster_ids] = x
         self.y[i,aerosol_pop.cluster_ids] = y
         self.radius[i,aerosol_pop.cluster_ids] = aerosol_pop.radius
-        x_idx = aerosol_pop.x_idx(met.grid)
-        y_idx = aerosol_pop.y_idx(met.grid)
+        x_idx = aerosol_pop.x_idx(grid)
+        y_idx = aerosol_pop.y_idx(grid)
         self.rhi[i,aerosol_pop.cluster_ids] = met.relative_humidity_ice[(y_idx,x_idx)]
     
     def extend(self,var,n_new):
@@ -197,9 +199,10 @@ class history_data_obj:
         #current_data = np.zeros(self.met.grid.shape)
         # Fill with a default value for columns which aren't yet initialized
         default_column = data[0][:,0] * mult
-        current_data = np.tile(default_column[:,None],(1,self.met.grid.nx))
+        nx = self.x_edge[-1].size - 1
+        current_data = np.tile(default_column[:,None],(1,nx))
         xe = self.x_edge[-1]
-        dx = self.x_edge[1] - self.x_edge[0]
+        dx = xe[1]-xe[0]
         ye = self.y_edge[-1]
         im = ax.pcolormesh(xe,ye,current_data,**im_args)
         cb = plt.colorbar(im,ax=ax,orientation='vertical')

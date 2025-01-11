@@ -120,7 +120,6 @@ class simulator_obj:
                     next_store += dt_store
                 # Halt the simulation if no crystal clusters remain
                 if self.aerosol.n_clusters == 0:
-                    #self.hist_data = self.hist_data[:len(self.t_stored),:]
                     pbar.update(int(n_hours*3600-t_prev))
                     break
                 pbar.update(int(t-t_prev))
@@ -160,14 +159,16 @@ class simulator_obj:
         dx = self.met.grid.dx
         n_new = int(np.ceil(extension_factor*x_buffer/dx))
         x_buffer_rounded = dx * n_new
+        left_offset = 0
         if expand_right:
             x_range[1] += x_buffer_rounded
         if expand_left:
+            left_offset = n_new
             x_range[0] -= x_buffer_rounded
         old_nx = self.met.grid.nx
         self.met.grid.update_x(x_range,dx,force_2d=True)
         h2o_new = np.tile(self.met.h2o_1D[:,None],(1,self.met.grid.nx))
-        h2o_new[:,n_new:(n_new+old_nx)] = h2o_old.copy()
+        h2o_new[:,left_offset:(left_offset+old_nx)] = h2o_old.copy()
         self.met.h2o_molec_density = h2o_new.copy()
         # Regenerate the "background" H2O field
         self.met.h2o_molec_density_background = np.tile(self.met.h2o_1D[:,None],(1,self.met.grid.nx))

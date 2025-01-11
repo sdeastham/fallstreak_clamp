@@ -211,3 +211,7 @@ class met_obj:
                 self.h2o_molec_density[i_y,:] = new_h2o.copy()
         # Force recomputation of RHi on next request
         self.reset_rhi()
+
+class file_met_obj(met_obj):
+    def load_netcdf(self,f):
+        pass
