@@ -48,6 +48,7 @@ class history_data_obj:
         # Store all relevant data
         i = self.i_store
         if i >= self.n_max:
+            #print('EXTENDING HISTORY')
             for var in self.vars_0d + self.vars_p:
                 self.extend(var,i*2)
             self.n_max = i*2
@@ -632,8 +633,9 @@ class history_data_obj:
             ax.set_ylim(ye[0],ye[-1])
         if cmap is not None:
             im.set_cmap(cmap)
-        
-        ani = matplotlib.animation.FuncAnimation(f,generate_contours,frames=len(data))
+
+        n_frames = int(np.sum(np.logical_not(np.isnan(self.t))))
+        ani = matplotlib.animation.FuncAnimation(f,generate_contours,frames=n_frames)
         
         plt.close(f)
         if n_failures > 0:

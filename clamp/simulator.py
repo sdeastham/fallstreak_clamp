@@ -109,6 +109,8 @@ class simulator_obj:
         n_store = int(np.ceil(n_hours * 3600/ dt_store))
         if self.history is None:
             self.history = history_data_obj(self.aerosol,store_point_timeseries=True,n_t=n_store+1)
+            self.history.store(self.t,self.aerosol,self.met)
+            next_store += dt_store
 
         with tqdm(total=n_hours*3600,disable=not verbose) as pbar:
             while self.t < 3600 * n_hours:
