@@ -9,7 +9,17 @@ class aerosol:
     __mass_factor = density * np.pi * 4.0 / 3.0
     def __init__(self,n_crystals,plume_width,plume_depth,n_clusters=1e3,r_init=1.0e-9,
                  diffusion_limited=True,use_predictor_corrector_for_growth=True,
-                 y_boundary=-np.inf,rng=None):
+                 y_boundary=-np.inf,rng=None,use_kelvin_effect=False):
+        # Kelvin effect is off by default as it matters most:
+        #  a) during vortex sinking; and
+        #  b) when particles compete in late contrail life.
+        # However, on a), we initialize the model _after_ vortex sinking,
+        # capturing the relevant effect as a reduction in the ice crystal
+        # number effective EI. Meanwhile we typically have sparsely-distributed
+        # superparticles in late contrail life, making it tricky to represent
+        # competition although it may be possible to compensate by having
+        # new particles spawn when there are too few per m3?).
+        
         # Create an RNG if one is not suppled
         if rng is None or isinstance(rng,int):
             rng = np.random.default_rng(rng)
@@ -34,6 +44,7 @@ class aerosol:
         self.y_init = self.y.copy()
         self.diffusion_limited = diffusion_limited
         self.pc_growth = use_predictor_corrector_for_growth
+        self.kelvin_effect = use_kelvin_effect
         
     @property
     def mass(self):
@@ -273,6 +284,18 @@ class aerosol:
         max_uptake = np.zeros(T.size)
         for i in range(T.size):
             supersaturation[i] = supersaturation_grid[y_idx[i],x_idx[i]]
+        if self.kelvin_effect:
+            # Defined in http://www.atmos-chem-phys.net/20/3209/2020/
+            T_critical = 647.096 # K
+            mu = 1.256 # universal critical exponent
+            B = 0.2358 # N/m
+            b = -0.625 # unitless
+            rho_ice = 997.0 # kg/m3
+            tau = 1.0 - (T/T_critical)
+            surface_tension = B*np.power(tau,mu)*(1.0 + b*tau)
+            a_k = 2.0 * surface_tension / (rho_ice * R_water * T)
+            kelvin_term = np.where(radius > 1.0e-15,1.0 - np.exp(a_k/radius),0.0)
+            supersaturation = supersaturation + kelvin_term
         return alpha * 4.0 * np.pi * capacitance * supersaturation / (fki + fdi)
     
     # Vectors of the x and y indices corresponding to the current cluster centroid locations
