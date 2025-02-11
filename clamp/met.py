@@ -8,6 +8,8 @@ from clamp.grid import grid_obj
 class met_obj:
     # MET ASSUMPTION: Constant lapse rate, constant shear, RHi profile...
     def __init__(self,grid: grid_obj,T_ref,lapse,layer_depth,layer_rhi,subsat_rhi,p_ref,shear,updraft_cm_s=0.0):
+        # Fixed layer assumption
+        rhi_profile = np.where(self.grid.y_mid>(-1.0*layer_depth),layer_rhi/100.0,subsat_rhi/100.0)
         self.T_ref = T_ref # K
         self.lapse = lapse # K/km, positive = up (i.e. this should be negative in most cases)
         self.lapse_m = lapse * 1.0e-3 # K/m
@@ -28,8 +30,7 @@ class met_obj:
         # Get the water vapor saturation pressure in each grid cell
         self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
         # Very crude approach to p_h2o
-        p_h2o_Pa = self.p_sat_ice * np.where(self.grid.y_mid>(-1.0*layer_depth),
-                                             layer_rhi/100.0,subsat_rhi/100.0)
+        p_h2o_Pa = self.p_sat_ice * rhi_profile
         # Store a copy of the vertical profile so that we can expand the grid
         # without recalculating everything
         self.h2o_1D = self.air_molec_density*p_h2o_Pa/p_mid_Pa

@@ -5,7 +5,6 @@ import atm_physics
 from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
 
 from clamp.aerosol import aerosol
-from clamp.met import met_obj
 from clamp.grid import grid_obj
 from clamp.history import history_data_obj
 
@@ -14,7 +13,14 @@ from clamp.history import history_data_obj
 class simulator_obj:
     def __init__(self,grid_opts,met_opts,aerosol_opts,rng_seed=None,dt_default: float=60.0,
                  share_initial_water=True,init_lognormal: bool=True,lognorm_standard_deviation: float=1.5,
-                 store_point_timeseries: bool=False):
+                 store_point_timeseries: bool=False, met_type: str='layer'):
+        if met_type == 'layer':
+            from clamp.met import met_obj
+        elif met_type == 'arbitrary':
+            from clamp.met_arbitrary import met_obj
+        else:
+            raise ValueError('Met type not recognized')
+        
         # Need this to establish the aerosol population
         self.rng = np.random.default_rng(rng_seed)
         
@@ -222,3 +228,50 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
                          share_initial_water=share_initial_water,init_lognormal=init_lognormal,
                          lognorm_standard_deviation=lognorm_standard_deviation,
                          store_point_timeseries=store_point_timeseries)
+
+def setup_case_arbitrary(  p_flight=200.0,dx=100,dy=10,rng_seed=None,
+                           diffusion_limited=True,use_predictor_corrector_for_growth=True,
+                           n_crystal_clusters: int=int(1e3),r_init: float=1.0e-9,
+                           time_step: float=300.0, soot_ei: float=2.8e14,
+                           plume_depth: float=300, plume_width: float=100,
+                           share_initial_water: bool=True,
+                           sinking_loss_factor=0.0,init_lognormal=True,
+                           lognorm_standard_deviation=1.5,
+                           flight_velocity: float=250.0,
+                           fuel_rate: float=3.0, updraft_cm_s: float=0.0,
+                           sanity_check: bool=True,
+                           store_point_timeseries: bool=False,
+                           p_met: np.typing.ArrayLike = [],
+                           T_met: np.typing.ArrayLike = [],
+                           rhi_met: np.typing.ArrayLike = [],
+                           shear_met: np.typing.ArrayLike = [],
+                           initial_y_depth=2000):
+    
+    #TODO: Allow the grid to expand vertically (2025-02-11)
+    x_range = [-1500,1500]
+    print('Warning: no guarantee that the Y depth is sufficient. Setting to [-2000,200]')
+    y_range = [-initial_y_depth,200]
+    #soot_ei = 2.8e14 # particles/kg
+    #flight_velocity = 250.0 # m/s
+    #fuel_rate = 3.0 # kg/s
+    ei_h2o = 1.25 # kg H2O/kg water
+    fuel_water = ei_h2o * fuel_rate / flight_velocity
+    #sinking_loss_factor = 0.0 # Loss due to vortex sinking
+    n_crystals = soot_ei * (1.0-sinking_loss_factor) * fuel_rate / flight_velocity # crystals/m
+    n_clusters = int(n_crystal_clusters) # Number of crystal clusters to track
+
+    # Add fuel water and recompute r_init
+    m_init = ((4.0/3.0) * np.pi * 997.0 * r_init * r_init * r_init) + (fuel_water/n_crystals)
+    r_init_modified = np.cbrt(3.0*m_init/(4.0*np.pi*997.0))
+
+    grid_opts = dict(x_range=x_range, dx=dx, y_range=y_range, dy=dy)
+    met_opts = dict(p_emit=p_flight,p_met=p_met,T_met=T_met,rhi_met=rhi_met,
+                    shear_met=shear_met,updraft_cm_s=updraft_cm_s)
+    aerosol_opts = dict(n_crystals=n_crystals,plume_width=plume_width,plume_depth=plume_depth,
+                        n_clusters=n_clusters,diffusion_limited=diffusion_limited,
+                        use_predictor_corrector_for_growth=use_predictor_corrector_for_growth,
+                        r_init=r_init_modified,y_boundary=y_range[0])
+    return simulator_obj(grid_opts,met_opts,aerosol_opts,rng_seed=rng_seed,dt_default=time_step,
+                         share_initial_water=share_initial_water,init_lognormal=init_lognormal,
+                         lognorm_standard_deviation=lognorm_standard_deviation,
+                         store_point_timeseries=store_point_timeseries,met_type='arbitrary')
