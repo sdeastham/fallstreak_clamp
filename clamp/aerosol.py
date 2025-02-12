@@ -68,8 +68,6 @@ class aerosol:
         T = met.temperature_sample(self.y)
         rho = met.density_sample(self.y,T=T,p=None)
         dyn_visc = met.viscosity_sample(self.y,T)
-        #v = (2.0 * self.radius * self.radius * (self.density - rho) * g0 /
-        #     (9.0 * dyn_visc))
         v = atm_physics.stokes_fall_speed(T,dyn_visc,self.radius,rho,self.density)
         return v
     
@@ -83,7 +81,7 @@ class aerosol:
     def advect(self,met,dt):
         if self.n_clusters <= 0:
             return
-        v = self.y * met.shear
+        v = met.wind_sample(self.y)#self.y * met.shear
         self.x += v*dt
         # Also need to advect water vapor (!)
         met.advect_h2o(dt)

@@ -9,7 +9,6 @@ class met_obj:
     # MET ASSUMPTION: Constant lapse rate, constant shear, RHi profile...
     def __init__(self,grid: grid_obj,T_ref,lapse,layer_depth,layer_rhi,subsat_rhi,p_ref,shear,updraft_cm_s=0.0):
         # Fixed layer assumption
-        rhi_profile = np.where(self.grid.y_mid>(-1.0*layer_depth),layer_rhi/100.0,subsat_rhi/100.0)
         self.T_ref = T_ref # K
         self.lapse = lapse # K/km, positive = up (i.e. this should be negative in most cases)
         self.lapse_m = lapse * 1.0e-3 # K/m
@@ -28,6 +27,7 @@ class met_obj:
         self.omega = self.updraft_to_omega(updraft_cm_s)
 
         # Get the water vapor saturation pressure in each grid cell
+        rhi_profile = np.where(self.grid.y_mid>(-1.0*layer_depth),layer_rhi/100.0,subsat_rhi/100.0)
         self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
         # Very crude approach to p_h2o
         p_h2o_Pa = self.p_sat_ice * rhi_profile
@@ -128,7 +128,7 @@ class met_obj:
         if T is None:
             T = self.temperature_sample(y)
         if p is None:
-            p = self.pressure_sample(y)
+            p = self.pressure_sample(y) * 100.0
         return p*molar_mass_air/(R_universal*T)
     
     def viscosity_sample(self,y,T=None):

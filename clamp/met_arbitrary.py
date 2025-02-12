@@ -44,7 +44,6 @@ class met_obj:
                 delta_wind = shear_met * np.diff(self.y_edge_met)
                 self.wind_edge_met = np.zeros(n_met+1)
                 self.wind_edge_met[1:] = np.cumsum(delta_wind)
-            
         else:
             # Simple interpolation is fine
             self.wind_edge_met = np.interp(self.y_edge_met,self.y_met,wind_met)
@@ -60,6 +59,9 @@ class met_obj:
         # Convert from cm/s (updraft) to Pa/s
         self.omega = self.updraft_to_omega(updraft_cm_s)
 
+        # Make it so that wind velocities are zero at the emission altitude
+        self.wind_edge_met -= self.wind_sample(0)
+        
         # Get the water vapor saturation pressure in each grid cell
         self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
         # Very crude approach to p_h2o
@@ -204,10 +206,10 @@ class met_obj:
     def pressures_to_altitudes(self,p):
         # Expects pressure to be in Pa. Returns distance in meters from y=0
         y_met = self.y_met
-        p_met = self.p_met
+        p_met = self.p_met * 100.0
         T_met = self.T_met
         y_edge_met = self.y_edge_met
-        p_edge_met = self.p_edge_met
+        p_edge_met = self.p_edge_met * 100.0
         lapse_met = self.lapse_met
         
         sort_order = np.argsort(p)[::-1] # Order to sort from max to min
@@ -236,11 +238,6 @@ class met_obj:
             y = y_met[i_met] - dz
             y_out[sort_order[i_out]] = y
         return y_out
-        
-        raise ValueError('pressures_to_altitudes not yet converted to arbitrary met data')
-        return (self.T_ref/self.lapse_m) * (np.power(
-                p/(100.0*self.p_ref),-1.0*R_universal*self.lapse_m/
-                (molar_mass_air * g0)) - 1)
 
     # Sanity checks
     def check_altitudes(self):
@@ -249,6 +246,7 @@ class met_obj:
     
     # Ways to get properties at given altitudes
     # pressure_sample == altitudes_to_pressures
+    # Must return hPa
     def pressure_sample(self,y):
         y_met = self.y_met
         p_met = self.p_met
@@ -261,8 +259,8 @@ class met_obj:
         p_out = np.zeros(y.size)
         i_out = 0
         i_met = 0
-        y_base = y_edge_met[0]
-        y_ceil = y_edge_met[1]
+        y_base = y_met[0]
+        y_ceil = y_met[1]
         # Loop through the met cells, estimating the
         # pressure associated with a given y value
         for i_out in range(p_out.size):
@@ -270,18 +268,11 @@ class met_obj:
             while y_targ > y_ceil:
                 i_met += 1
                 y_base = y_ceil
-                y_ceil = y_edge_met[i_met+1]
-            y_mid = y_met[i_met]
-            if y_targ < y_mid:
-                p_ref = p_met[i_met]
-                T_ref = T_met[i_met]
-                lapse = lapse_met[i_met]
-                y_ref = y_met[i_met]
-            else:
-                p_ref = p_met[i_met+1]
-                T_ref = T_met[i_met+1]
-                lapse = lapse_met[i_met+1]
-                y_ref = y_met[i_met+1]
+                y_ceil = y_met[i_met+1]
+            p_ref = p_met[i_met]
+            T_ref = T_met[i_met]
+            lapse = lapse_met[i_met+1]
+            y_ref = y_met[i_met]
             y_delta = y_targ-y_ref
             if np.abs(y_delta) < 1.0e-6:
                 p_targ = p_ref
@@ -304,7 +295,7 @@ class met_obj:
         if T is None:
             T = self.temperature_sample(y)
         if p is None:
-            p = self.pressure_sample(y)
+            p = self.pressure_sample(y)*100.0 # hPa -> Pa
         return p*molar_mass_air/(R_universal*T)
     
     def viscosity_sample(self,y,T=None):
