@@ -255,34 +255,34 @@ class met_obj:
         p_edge_met = self.p_edge_met
         lapse_met = self.lapse_met
         
-        sort_order = np.argsort(y) # Order to sort from min to max
-        p_out = np.zeros(y.size)
-        i_out = 0
-        i_met = 0
-        y_base = y_met[0]
-        y_ceil = y_met[1]
-        # Loop through the met cells, estimating the
-        # pressure associated with a given y value
-        for i_out in range(p_out.size):
-            y_targ = y[sort_order[i_out]]
-            while y_targ > y_ceil:
-                i_met += 1
-                y_base = y_ceil
-                y_ceil = y_met[i_met+1]
-            p_ref = p_met[i_met]
-            T_ref = T_met[i_met]
-            lapse = lapse_met[i_met+1]
-            y_ref = y_met[i_met]
-            y_delta = y_targ-y_ref
-            if np.abs(y_delta) < 1.0e-6:
-                p_targ = p_ref
-            elif np.abs(lapse) < 1.0e-10:
-                # Limiting case for zero lapse rate
-                p_targ = p_ref * np.exp(-1.0 * g0 * molar_mass_air * y_delta / (R_universal * T_ref))
-            else:
-                power_factor = (g0 * molar_mass_air) / (R_universal * lapse)
-                p_targ = p_ref * np.power(T_ref/(T_ref+lapse*y_delta),power_factor)
-            p_out[sort_order[i_out]] = p_targ
+        # Basic logic: for a fixed lapse rate, you can use the hydrostatic assumption
+        # with ideal gas laws to calculate the pressure difference between point A
+        # (the met data point beneath the target) and point B (the location being
+        # requested). Need to also handle cases where lapse goes to zero. In this
+        # case we are explicitly assuming a constant lapse rate between each pair of
+        # met data mid-points, so we index off that.
+        # Find which met data point is immediately below the target points.
+        # searchsorted will return the index for insertion, so we subtract 1
+        i_met = np.searchsorted(y_met,y) - 1
+        p_vec = p_met[i_met]
+        T_vec = T_met[i_met]
+        lapse = lapse_met[i_met+1] # First value is BELOW the first met point
+        y_vec = y_met[i_met]
+        # Use exclusively vectorised calculations
+        # Much faster than if/else for everything
+        y_delta = y - y_vec
+        # Where y is close to a y edge, just return that. The other calculations
+        # all scale off p in any case so this is a good starting point
+        p_out = p_vec.copy()
+        is_close = np.abs(y_delta) < 1.0e-6
+        # Where lapse rate is almost zero, need to use limiting form of pressure calculation
+        zero_lapse = np.logical_and(np.logical_not(is_close),np.abs(lapse) < 1.0e-10)
+        # Elsewhere use the full form
+        other = np.logical_not(np.logical_or(zero_lapse,is_close))
+        p_out[zero_lapse] *= np.exp(-1.0 * g0 * molar_mass_air * y_delta[zero_lapse] / (R_universal * T_vec[zero_lapse]))
+        T_other = T_vec[other]
+        lapse_other = lapse[other]
+        p_out[other] *= np.power(T_other/(T_other+lapse_other*y_delta[other]),g0*molar_mass_air/(R_universal*lapse_other))
         return p_out
 
     def temperature_sample(self,y):
