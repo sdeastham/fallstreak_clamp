@@ -78,7 +78,7 @@ class simulator_obj:
             #TODO: Diffusion and turbulent dispersion
         self.t += dt
     
-    def run_case(self,dt_store=300,n_hours=12,n_bins=100,verbose=True,store_iwc=True,store_rhi=True,extension_factor=10.0):
+    def run_case(self,dt_store=300,n_hours=12,n_bins=100,verbose=True,store_iwc=True,store_rhi=True,extension_factor=5.0):
         try:
             from tqdm import tqdm
         except:
@@ -275,3 +275,76 @@ def setup_case_arbitrary(  p_flight=200.0,dx=100,dy=10,rng_seed=None,
                          share_initial_water=share_initial_water,init_lognormal=init_lognormal,
                          lognorm_standard_deviation=lognorm_standard_deviation,
                          store_point_timeseries=store_point_timeseries,met_type='arbitrary')
+
+def setup_case_apcemm(f_apcemm: str, **kwargs):
+    # Generates a simulator based on APCEMM input data
+    # To then run it:
+    # simulator.run_case(n_hours=72,dt_store=300,verbose=True)
+    clamp_opts = read_apcemm_file(f_apcemm)
+    return setup_case_arbitrary(**clamp_opts,**kwargs)
+    
+def read_apcemm_file(f_path,run_dir=None):
+    import ruamel.yaml
+    import xarray as xr
+    # f_path:  filepath of input.yaml for APCEMM
+    # run_dir: location from which APCEMM will be run. Default: dirname(f_path)
+    if run_dir is None:
+        run_dir = os.path.dirname(f_path)
+    
+    yaml = ruamel.yaml.YAML()
+    with open(f_path) as f:
+        opts = yaml.load(f)
+
+    # Modify the relevant options
+    met_file = os.path.join(run_dir,opts['METEOROLOGY MENU']['METEOROLOGICAL INPUT SUBMENU']['Met input file path (string)'])
+    p_emit = opts['PARAMETER MENU']['METEOROLOGICAL PARAMETERS SUBMENU']['Pressure [hPa] (double)'] # hPa
+    soot_mass_ei = opts['PARAMETER MENU']['EMISSION INDICES SUBMENU']['Soot [g/kg_fuel] (double)'] # g/kg fuel
+    init_radius = opts['PARAMETER MENU']['Soot Radius [m] (double)'] # m
+    fuel_flow_rate = opts['PARAMETER MENU']['Total fuel flow [kg/s] (double)'] # kg/s
+    flight_speed = opts['PARAMETER MENU']['Flight speed [m/s] (double)'] # m/s
+    wing_span = opts['PARAMETER MENU']['Wingspan [m] (double)'] # m
+    
+    # Not currently used by CLAMP
+    #ac_mass = opts['PARAMETER MENU']['Aircraft mass [kg] (double)'] # kg
+    #engine_count = opts['PARAMETER MENU']['Num. of engines [2/4] (int)'] # number
+    #core_exit_T = opts['PARAMETER MENU']['Core exit temp. [K] (double)'] # K
+    #core_exit_area = opts['PARAMETER MENU']['Exit bypass area [m^2] (double)'] # m2
+    
+    soot_density = 2.0e3 # kg/m3, consistent with APCEMM
+    soot_particle_mass = np.power(init_radius,3) * (4.0 * np.pi / 3.0) * soot_density # kg per particle
+    soot_num_ei = soot_mass_ei * 1.0e-3 / soot_particle_mass # number emitted per kg fuel
+    
+    # Extract data from the met file
+    with xr.open_dataset(met_file) as ds:
+        p_met = ds['pressure'].values.astype(np.double) # hPa
+        T_met = ds['temperature'].values # K
+        shear_met = ds['shear'].values # m/s/m
+        omega_met = ds['w'].values # Pa/s
+        rhi_met = ds['relative_humidity_ice'].values / 100.0 # convert % to fraction
+    
+    # For now, met is fixed in CLAMP
+    if rhi_met.ndim > 1:
+        rhi_met = rhi_met[:,0]
+    if T_met.ndim > 1:
+        T_met = T_met[:,0]
+    if shear_met.ndim > 1:
+        shear_met = shear_met[:,0]
+    
+    T_init = np.interp(p_emit,np.flip(p_met),np.flip(T_met))
+    rhi_emit = np.interp(p_emit,np.flip(p_met),np.flip(rhi_met))
+    
+    # Use Lottermoser and Unterstrasser (2025) to determine the contrail dimensions and 
+    # vortex sinking crystal losses
+    init_opts = dict(wingspan=wing_span, fuel_kg_s=fuel_flow_rate, flight_speed=flight_speed,
+                     temperature=T_init, rh_ice=rhi_emit*100.0, EI_ice_eff=soot_num_ei, brunt_vaisala=0.0115)
+    f_survival, contrail_height, contrail_width = contrail_init(**init_opts)
+    
+    clamp_defaults = dict(time_step=300.0,dx=100.0,dy=10.0,rng_seed=None,n_crystal_clusters=int(1e3))
+    clamp_opts = dict(p_flight=p_emit, r_init=init_radius, soot_ei=soot_num_ei,
+                      sinking_loss_factor=1.0-f_survival,plume_depth=contrail_height,
+                      plume_width=contrail_width,fuel_rate=fuel_flow_rate,flight_velocity=flight_speed,
+                      p_met=p_met,T_met=T_met,shear_met=shear_met,rhi_met=rhi_met,
+                      **clamp_defaults)
+    
+    return clamp_opts
+    
