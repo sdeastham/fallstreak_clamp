@@ -1,4 +1,5 @@
 import numpy as np
+import numpy.typing as nptyping
 import os
 import scipy.sparse
 import atm_physics
@@ -133,16 +134,22 @@ class simulator_obj:
                     break
                 pbar.update(int(t-t_prev))
         
-    def check_grid(self,x_buffer=5.0e3,extension_factor=10,check_rhi=True):
+    def check_grid(self,x_buffer=5.0e3,extension_factor=10,check_rhi=True,
+                   base_buffer=250.0,ceil_buffer=100.0):
         # x_buffer: minimum distance between the grid edge and the contrail
         # extension_factor: multiple on x_buffer for the grid extension
+        # For y, we just use the buffer
         
-        # Assume that we are OK in the vertical - only check horizontal
         xe = self.met.grid.x_edge
         # Have any aerosol particles reached the edge?
         x = self.aerosol.x
         x_min = np.min(x)
         x_max = np.max(x)
+        # In the vertical too..
+        ye = self.met.grid.y_edge
+        y = self.aerosol.y
+        y_min = np.min(y)
+        y_max = np.max(y)
         if check_rhi:
             # Has any water perturbation reached the edge?
             rhi_delta = (np.sum(np.abs(self.met.h2o_molec_density - self.met.h2o_molec_density_background),axis=0)>1e10).nonzero()[0]
@@ -157,30 +164,73 @@ class simulator_obj:
         else:
             expand_right = x_max >= xe[-1] - x_buffer
             expand_left = x_min <= xe[0] + x_buffer
-        if not (expand_right or expand_left):
+        expand_ceil = y_max >= ye[-1] - ceil_buffer
+        expand_base = y_min <= ye[0] + base_buffer
+        
+        if not (expand_right or expand_left or expand_ceil or expand_base):
             return
         # If we got here, we have some expanding to do!
         # Fortunately there's only one 2D field: water vapour
-        h2o_old = self.met.h2o_molec_density.copy()
-        x_range = [self.met.grid.x_edge[0],self.met.grid.x_edge[-1]]
-        # How many more cells would the buffer be?
-        # We need this to be an integer so that the old edges align
-        dx = self.met.grid.dx
-        n_new = int(np.ceil(extension_factor*x_buffer/dx))
-        x_buffer_rounded = dx * n_new
-        left_offset = 0
-        if expand_right:
-            x_range[1] += x_buffer_rounded
-        if expand_left:
-            left_offset = n_new
-            x_range[0] -= x_buffer_rounded
-        old_nx = self.met.grid.nx
-        self.met.grid.update_x(x_range,dx,force_2d=True)
-        h2o_new = np.tile(self.met.h2o_1D[:,None],(1,self.met.grid.nx))
-        h2o_new[:,left_offset:(left_offset+old_nx)] = h2o_old.copy()
-        self.met.h2o_molec_density = h2o_new.copy()
-        # Regenerate the "background" H2O field
-        self.met.h2o_molec_density_background = np.tile(self.met.h2o_1D[:,None],(1,self.met.grid.nx))
+        # Vertical extension first
+        if expand_ceil or expand_base:
+            h2o_old = self.met.h2o_molec_density.copy()
+            y_range = [ye[0],ye[-1]]
+            dy = np.mean(np.diff(ye))
+            n_new = 0
+            base_offset = 0
+            ceil_offset = 0
+            if expand_ceil:
+                ceil_offset = int(np.ceil(ceil_buffer/dy))
+                n_new += ceil_offset
+                y_range[1] += ceil_offset * dy
+            if expand_base:
+                base_offset = int(np.ceil(base_buffer/dy))
+                n_new += base_offset
+                y_range[0] -= base_offset * dy
+            old_ny = self.met.grid.ny
+            new_ny = n_new + old_ny
+            # Calculate new y-edges
+            ye_new = np.zeros(new_ny+1)
+            ye_new[base_offset:(base_offset+old_ny+1)] = ye.copy()
+            for i in range(base_offset):
+                ye_new[i] = ye[0] - (base_offset - i)*dy
+            for i in range(ceil_offset):
+                ye_new[base_offset+old_ny+1+i] = ye[-1] + (i+1)*dy
+            old_h2o_1D = self.met.h2o_1D.copy()
+            # Midpoints will be overwritten during regeneration
+            self.met.grid.update_y(ye_new,force_2d=True)
+            self.met.regenerate_profiles()
+            # Get the new background H2O
+            new_h2o_1D = self.met.h2o_1D_initial.copy()
+            new_h2o_1D[base_offset:(base_offset+old_ny)] = old_h2o_1D
+            self.met.h2o_1D = new_h2o_1D
+            self.met.h2o_molec_density_background = np.tile(new_h2o_1D[:,None],
+                                                         (1,self.met.grid.nx))
+            h2o_new = self.met.h2o_molec_density_background.copy()
+            h2o_new[base_offset:(base_offset+old_ny),:] = h2o_old.copy()
+            self.met.h2o_molec_density = h2o_new
+        
+        if expand_right or expand_left:
+            h2o_old = self.met.h2o_molec_density.copy()
+            x_range = [xe[0],xe[-1]]
+            # How many more cells would the buffer be?
+            # We need this to be an integer so that the old edges align
+            dx = self.met.grid.dx
+            n_new = int(np.ceil(extension_factor*x_buffer/dx))
+            x_buffer_rounded = dx * n_new
+            left_offset = 0
+            if expand_right:
+                x_range[1] += x_buffer_rounded
+            if expand_left:
+                left_offset = n_new
+                x_range[0] -= x_buffer_rounded
+            old_nx = self.met.grid.nx
+            self.met.grid.update_x(x_range,dx,force_2d=True)
+            h2o_new = np.tile(self.met.h2o_1D[:,None],(1,self.met.grid.nx))
+            h2o_new[:,left_offset:(left_offset+old_nx)] = h2o_old.copy()
+            self.met.h2o_molec_density = h2o_new.copy()
+            # Regenerate the "background" H2O field
+            self.met.h2o_molec_density_background = np.tile(self.met.h2o_1D[:,None],(1,self.met.grid.nx))
         # Reset the advection arrays
         self.met.stored_dt = None
         self.met.reset_rhi()
@@ -242,15 +292,13 @@ def setup_case_arbitrary(  p_flight=200.0,dx=100,dy=10,rng_seed=None,
                            fuel_rate: float=3.0, updraft_cm_s: float=0.0,
                            sanity_check: bool=True,
                            store_point_timeseries: bool=False,
-                           p_met: np.typing.ArrayLike = [],
-                           T_met: np.typing.ArrayLike = [],
-                           rhi_met: np.typing.ArrayLike = [],
-                           shear_met: np.typing.ArrayLike = [],
+                           p_met: nptyping.ArrayLike = [],
+                           T_met: nptyping.ArrayLike = [],
+                           rhi_met: nptyping.ArrayLike = [],
+                           shear_met: nptyping.ArrayLike = [],
                            initial_y_depth=2000):
     
-    #TODO: Allow the grid to expand vertically (2025-02-11)
     x_range = [-1500,1500]
-    print('Warning: no guarantee that the Y depth is sufficient. Setting to [-2000,200]')
     y_range = [-initial_y_depth,200]
     #soot_ei = 2.8e14 # particles/kg
     #flight_velocity = 250.0 # m/s
@@ -281,8 +329,9 @@ def setup_case_apcemm(f_apcemm: str, **kwargs):
     # Generates a simulator based on APCEMM input data
     # To then run it:
     # simulator.run_case(n_hours=72,dt_store=300,verbose=True)
-    clamp_opts = read_apcemm_file(f_apcemm)
-    return setup_case_arbitrary(**clamp_opts,**kwargs)
+    # Merge the dictionaries, priority given to direct arguments
+    clamp_opts = {**read_apcemm_file(f_apcemm),**kwargs}
+    return setup_case_arbitrary(**clamp_opts)
     
 def read_apcemm_file(f_path,run_dir=None):
     import ruamel.yaml

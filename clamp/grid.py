@@ -23,7 +23,7 @@ class grid_obj:
         y_edge = np.arange(y_range[0],y_range[1]+dy/10,dy)
         self.update_y(y_edge)
 
-    def update_y(self,y_edge,y_mid=None):
+    def update_y(self,y_edge,y_mid=None,force_2d=False):
         self.dy = y_edge[1] - y_edge[0]
         self.y_edge = y_edge
         # For consistency we would like y_mid to be based
@@ -33,6 +33,8 @@ class grid_obj:
         self.y_mid = y_mid
         self.ny = self.y_mid.size
         self.dy_vec = np.diff(self.y_edge)
+        if force_2d:
+            self.update_2d()
         
     def update_2d(self):
         self.shape = [self.ny,self.nx]

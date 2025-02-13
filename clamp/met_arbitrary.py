@@ -64,17 +64,33 @@ class met_obj:
         
         # Get the water vapor saturation pressure in each grid cell
         self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
-        # Very crude approach to p_h2o
-        rhi_profile = np.interp(self.grid.y_mid,self.y_met,self.rhi_met)
-        p_h2o_Pa = self.p_sat_ice * rhi_profile
         # Store a copy of the vertical profile so that we can expand the grid
         # without recalculating everything
-        self.h2o_1D = self.air_molec_density*p_h2o_Pa/p_mid_Pa
+        self.h2o_1D = self.h2o_1D_initial.copy()
         # 2D FIELD
         self.h2o_molec_density = np.tile(self.h2o_1D[:,None],
                                          (1,self.grid.nx))
         self.h2o_molec_density_background = self.h2o_molec_density.copy()
         self.reset_rhi()
+    
+    def regenerate_profiles(self):
+        # Recalculate the vertical profiles for a new y-grid
+        # Assume that at this point y-edge is set
+        self.set_pressures() # creates self.p_edge in hPa
+        self.set_temperatures()
+        self.set_densities() # creates air mass and number densities per grid cell in kg/m3 and molec/cm3 respectively
+        self.grid.y_mid = self.pressures_to_altitudes(self.p_mid * 1.0e2)
+
+        # Get the water vapor saturation pressure in each grid cell
+        self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
+    
+    @property
+    def h2o_1D_initial(self):
+        # Uses the initial data to calculate H2O as a function of altitude, no matter
+        # how much the previously-simulated contrail has moved
+        rhi_profile = np.interp(self.grid.y_mid,self.y_met,self.rhi_met)
+        p_h2o_Pa = self.p_sat_ice * rhi_profile
+        return self.air_molec_density*p_h2o_Pa/(self.p_mid * 100.0)
     
     def estimate_met_data_altitudes(self):
         p_met = self.p_met * 100.0 # Need Pa
