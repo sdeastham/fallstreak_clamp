@@ -7,6 +7,7 @@ from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, av
 from clamp.aerosol import aerosol
 from clamp.grid import grid_obj
 from clamp.history import history_data_obj
+from clamp.contrail_properties import contrail_init
 
 # CLAMP
 # Contrail Layer Approximation using Multi-crystal Parcels
