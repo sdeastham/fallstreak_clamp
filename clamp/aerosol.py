@@ -152,7 +152,7 @@ class aerosol:
             for i_cluster in range(self.n_clusters):
                 n_gridded[y_idx[i_cluster],x_idx[i_cluster]] += 1
             max_uptake = np.zeros(self.n_clusters)
-            h2o_limit = met.available_water_mass / np.maximum(n_gridded,1.0)
+            h2o_limit = available_h2o / np.maximum(n_gridded,1.0)
             for i_cluster in range(self.n_clusters):
                 max_uptake[i_cluster] = h2o_limit[y_idx[i_cluster],x_idx[i_cluster]]
             # Need to limit this to zero. Otherwise the particle will always
