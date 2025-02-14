@@ -12,7 +12,8 @@ class history_data_obj:
         # Store the dimensions of arrays which might be extended over time
         self.i_store = 0
         self.n_max = n_t
-        n_pts = aerosol_pop.n_clusters
+        n_pts = aerosol_pop.n_clusters_initial
+        
         # Registries of variables with different dimensionalities
         self.vars_1d_variable = [] # 1D vectors which change size over time
         self.vars_2d_variable = [] # 2D arrays which change size over time
