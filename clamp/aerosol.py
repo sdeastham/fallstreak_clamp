@@ -45,6 +45,7 @@ class aerosol:
         self.diffusion_limited = diffusion_limited
         self.pc_growth = use_predictor_corrector_for_growth
         self.kelvin_effect = use_kelvin_effect
+        self.share_saturation = True
         
     @property
     def mass(self):
@@ -134,12 +135,14 @@ class aerosol:
         # New water mass by cluster, change in gridded water mass (both in kg)
         return new_cluster_mass, water_change
     
-    def grow(self,met,dt,share_saturation=True):
+    def grow(self,met,dt):
         if self.n_clusters <= 0:
             return
         if not self.diffusion_limited:
             self.grow_unlimited(met,dt)
             return
+        
+        share_saturation = self.share_saturation
         
         # Map the clusters to the grid boxes
         x_idx = self.x_idx(met.grid)
