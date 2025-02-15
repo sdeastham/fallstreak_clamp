@@ -190,7 +190,7 @@ def zemit_fit(rho_emit,T):
 
 # SDE: New functions begin here
 def contrail_init(temperature: float, rh_ice: float, EI_ice_eff: float, brunt_vaisala: float, wingspan: float,
-                  fuel_kg_s: float, flight_speed: float, ei_h2o: float = 1.26, circulation: float = 0.0):
+                  fuel_kg_s: float, flight_speed: float, ei_h2o: float = 1.26, circulation: float = 0.0, use_U2016=False):
     # temperature:    Temperature, Kelvin
     # rh_ice:         Relative humidity with respect to ice, percentage
     # EI_ice_eff:     ice crystal effectice emissions index, #/kg fuel
@@ -200,8 +200,10 @@ def contrail_init(temperature: float, rh_ice: float, EI_ice_eff: float, brunt_va
     # flight_speed:   flight speed, m/s
     # ei_h2o:         water vapour emissions index, kg H2O/kg fuel [default: 1.26 kg/kg]
     # circulation:    initial circulation, m2/s [default: estimated based on wing span]
-    water_g_m = (fuel_kg_s / flight_speed) * 1000.0
-    survival_fraction, contrail_height, zdelta_comp, zdesc_comp, zatm_comp, zemit_comp = contrail_param(2,temperature,rh_ice,EI_ice_eff,brunt_vaisala,wingspan,water_g_m,circulation,ei_h2o)
+    # use_U2016:      set to True to switch to the Unterstrasser 2016 parameterisation
+    water_g_m = ei_h2o * (fuel_kg_s / flight_speed) * 1000.0
+    survival_fraction, contrail_height, zdelta_comp, zdesc_comp, zatm_comp, zemit_comp = contrail_param(
+        2 - use_U2016,temperature,rh_ice,EI_ice_eff,brunt_vaisala,wingspan,water_g_m,circulation,ei_h2o)
     # From U2016 - recommended if the interest is in getting the correct number density
     contrail_width = 0.63 * wingspan
     return min(max(0.0,survival_fraction),1.0), contrail_height, contrail_width
