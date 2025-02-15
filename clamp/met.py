@@ -18,6 +18,7 @@ class met_obj:
         self.p_ref = p_ref # hPa
         self.grid = grid
         self.shear = shear # m/s/m
+        self.eddy_diffusivity = 10.0 # m/s2
         self.regenerate_profiles()
         
         # Store a copy of the vertical profile so that we can expand the grid
@@ -187,10 +188,10 @@ class met_obj:
         rho = 100.0 * self.p_ref * molar_mass_air / (R_universal * self.T_ref)
         return -1.0 * rho * g0 * (0.01 * updraft_cm_s) # Convert to m/s
 
-    def advect_h2o(self,dt):
-        #wind_speed = self.shear * self.grid.y_mid
+    def advect_h2o(self,dt,apply_diffusion=True):
+        # Eddy diffusivity is in m2/s
         wind_speed = self.wind_sample(self.grid.y_mid)
-        dx = self.grid.dx        
+        dx = self.grid.dx
         nx = self.grid.nx
         # How many cells are traversed in a single step?
         total_travel = wind_speed * dt / dx
@@ -198,6 +199,10 @@ class met_obj:
         n_offset = np.fix(total_travel).astype(int)
         # What's the remainder?
         x_frac = total_travel - n_offset
+        if apply_diffusion:
+            expanded = np.zeros(nx+2)
+            beta_param = self.eddy_diffusivity * dt / (dx*dx)
+            assert beta_param < 0.5, f'Diffusion not numerically stable (K*dt/(dx*dx) = {beta:0.3f} >= 0.5). Increase dx or decrease dt.'
         for i_y in range(self.grid.ny):
             old_h2o = self.h2o_molec_density[i_y,:]
             new_h2o = np.zeros(nx)
@@ -216,6 +221,13 @@ class met_obj:
             chi_imn[:n] = old_h2o[0]
             chi_imnp1[:(n+1)] = old_h2o[0]            
             new_h2o = chi_imn * (1.0 - x_rem) + chi_imnp1 * x_rem
+            if apply_diffusion:
+                # Set boundary condition at the edges
+                expanded[0]  = old_h2o[0]
+                expanded[-1] = old_h2o[-1]
+                expanded[1:-1] = new_h2o
+                # Use FCTS scheme
+                new_h2o += beta_param * (expanded[:-2] + expanded[2:] - 2.0 * new_h2o)
             if flip_adv:
                 self.h2o_molec_density[i_y,:] = np.flip(new_h2o).copy()
             else:
