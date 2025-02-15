@@ -44,6 +44,9 @@ class simulator_obj:
         
         # Storing the output - do not initialize yet
         self.history = None
+        
+        # Do we expand the domain to follow RHi loss? This can slow down the code substantially
+        self.check_rhi = False
     
     def advance(self,dt=None,subcycle=True,extension_factor=10.0):
         if dt is None:
@@ -134,7 +137,7 @@ class simulator_obj:
                     break
                 pbar.update(int(t-t_prev))
         
-    def check_grid(self,x_buffer=5.0e3,extension_factor=10,check_rhi=True,
+    def check_grid(self,x_buffer=5.0e3,extension_factor=10,
                    base_buffer=250.0,ceil_buffer=100.0):
         # x_buffer: minimum distance between the grid edge and the contrail
         # extension_factor: multiple on x_buffer for the grid extension
@@ -150,7 +153,7 @@ class simulator_obj:
         y = self.aerosol.y
         y_min = np.min(y)
         y_max = np.max(y)
-        if check_rhi:
+        if self.check_rhi:
             # Has any water perturbation reached the edge?
             rhi_delta = (np.sum(np.abs(self.met.h2o_molec_density - self.met.h2o_molec_density_background),axis=0)>1e10).nonzero()[0]
             if len(rhi_delta) == 0:
