@@ -136,67 +136,88 @@ class aerosol:
         return new_cluster_mass, water_change
     
     def grow(self,met,dt):
+        import scipy.integrate as sci_int
+        
         if self.n_clusters <= 0:
             return
-        if not self.diffusion_limited:
-            self.grow_unlimited(met,dt)
-            return
-        
-        share_saturation = self.share_saturation
         
         # Map the clusters to the grid boxes
         x_idx = self.x_idx(met.grid)
         y_idx = self.y_idx(met.grid)
-        cluster_mass0 = self.cluster_mass # kg per cluster
-
-        if share_saturation:
-            available_h2o = met.available_water_mass
-            n_gridded = np.zeros(met.grid.shape)
-            for i_cluster in range(self.n_clusters):
-                n_gridded[y_idx[i_cluster],x_idx[i_cluster]] += 1
-            max_uptake = np.zeros(self.n_clusters)
-            h2o_limit = available_h2o / np.maximum(n_gridded,1.0)
-            for i_cluster in range(self.n_clusters):
-                max_uptake[i_cluster] = h2o_limit[y_idx[i_cluster],x_idx[i_cluster]]
-            # Need to limit this to zero. Otherwise the particle will always
-            # immediately give up whatever water is necessary to bring RHi back
-            # to 1.0 if it enters a subsaturated cell
-            max_loss = np.minimum(max_uptake,0.0)
-            max_uptake = np.maximum(max_uptake,0.0)
-        else:
-            n_gridded = None
-            max_uptake = np.inf
+        cluster_mass = self.cluster_mass # kg per cluster
         
-        # Use RHi from the met data
-        h2o0 = met.h2o_mass.copy() # kg of water in each cell before uptake
-        rhi0 = met.relative_humidity_ice.copy() # RHi as a fraction before uptake
-        water_uptake0 = self.diffusion_limited_growth(met,rhi_gridded=rhi0,radius=self.radius) * dt * self.crystals_per_cluster
-        if share_saturation:
-            water_uptake0 = np.maximum(max_loss,np.minimum(water_uptake0,max_uptake))
-        inter_cluster_mass, water_change1 = self.compute_water_change(met.grid,cluster_mass0,water_uptake0,y_idx,x_idx)
+        idx_1d = (y_idx * met.grid.nx) + x_idx
         
-        if self.pc_growth:
-            # Get the end-of-step RHi based on forward Euler only
-            h2o1 = h2o0 + water_change1
-            rhi1 = rhi0 * (h2o1/h2o0)
+        idx_1d_unique, idx_1d_mapping, idx_1d_inverse = np.unique(idx_1d,return_index=True,return_inverse=True)
+        n_cells = idx_1d_unique.size
+        
+        n_vars = n_cells + self.n_clusters
+        
+        # y is expressed in kg of water to facilitate the conservation equation
+        y = np.zeros(n_vars)
+        y[:n_cells] = met.h2o_mass.flat[idx_1d_unique]
+        y[n_cells:] = cluster_mass
+        
+        # Extract the met values which will stay constant during integration
+        p_aerosol = met.pressure_sample(self.y) # hPa
+        T_aerosol = met.temperature_sample(self.y) # K
+        e_sat_aerosol = 0.01 * met.p_sat_ice[y_idx] # Only varies with altitude; is in Pa, not hPa so convert
+        rhi_aerosol = met.relative_humidity_ice.flat[idx_1d] # Fraction
+        
+        # We need the factor necessary to convert kg water in each grid cell to RHi
+        y_unique = y_idx[idx_1d_mapping]
+        T_cells = met.temperature_sample(y_unique)
+        e_sat_cells = met.p_sat_ice[y_unique]
+        #p_cells = met.p_mid_2D.flat[idx_1d_unique]
+        
+        # Convert kg/cell to molec/cm3
+        kg_to_molec_dens = avogadro / (1.0e6 * molar_mass_water * met.grid.area.flat[idx_1d_unique]) #(self.h2o_molec_density * 1e6 * self.grid.area / avogadro) * molar_mass_water
+        kg_to_p_h2o_Pa = (kg_to_molec_dens / met.air_molec_density_2D.flat[idx_1d_unique])
+        kg_to_rhi_per_Pa = kg_to_p_h2o_Pa / e_sat_cells
+        
+        # This matrix, when multiplied by a vector of the rate of INCREASE of aerosol ice mass,
+        # should provide a vector of the rate of change of water vapour mass in each grid cell
+        aero_to_cells = np.zeros((n_cells,self.n_clusters))
+        for i_cell in range(n_cells):
+            aero_to_cells[i_cell,:] = -1.0 * (idx_1d == idx_1d_unique[i_cell])
+        
+        # Calculate the unchanged prefactors which can be reused for every re-evaluation
+        growth_prefactor, a_k = self.calc_growth_rate_prefactors(p_aerosol,T_aerosol,e_sat_aerosol,self.kelvin_effect,alpha=0.5)
+        
+        def rhs(t,y):
+            # Translate the kg of water in each relevant cell back into an RHi for the aerosol
+            cell_rhi_per_Pa = kg_to_rhi_per_Pa * y[:n_cells]
+            updated_rhi_aerosol = cell_rhi_per_Pa[idx_1d_inverse] * p_aerosol * 100.0
+            #print(updated_rhi_aerosol)
+            # Invert updated aerosol mass to get radius
+            root_arg = 3.0*(y[n_cells:]/self.crystals_per_cluster)/(4.0*np.pi*997.0)
+            new_radius = np.cbrt(root_arg)
+            dmdt_aerosol = self.calc_growth_rate_mini(new_radius,updated_rhi_aerosol,growth_prefactor,
+                a_k,self.kelvin_effect) * self.crystals_per_cluster
             
-            # Recompute uptake rates based on the end-of-step RHi
-            inter_radius = np.cbrt((inter_cluster_mass/self.crystals_per_cluster)/self.__mass_factor)
-            water_uptake1 = self.diffusion_limited_growth(met,rhi_gridded=rhi1,radius=inter_radius) * dt * self.crystals_per_cluster
-            if share_saturation:
-                water_uptake1 = np.maximum(max_loss,np.minimum(water_uptake1,max_uptake))
-
-            # Now use the mean
-            water_uptake = (water_uptake1 + water_uptake0) * 0.5
-            new_cluster_mass, water_change = self.compute_water_change(met.grid,cluster_mass0,water_uptake,y_idx,x_idx)
-        else:
-            # Don't use predictor corrector
-            water_change = water_change1
-            new_cluster_mass = inter_cluster_mass
+            dmdt_cells = np.matmul(aero_to_cells,dmdt_aerosol)
+            dmdt = np.zeros(y.size)
+            dmdt[:n_cells] = dmdt_cells
+            dmdt[n_cells:] = dmdt_aerosol
+            
+            #print(f'{updated_rhi_aerosol[0]:8.2%}, arg={root_arg[0]:12.4e}, m={y[n_cells]:12.4e}, r={new_radius[0]:12.4e}, dmdt_aero={dmdt_aerosol[0]:12.4e}, dmdt_cell={dmdt_cells[0]:12.4e}')
+            
+            return dmdt
+        
+        solution = sci_int.solve_ivp(rhs,[0,dt],y,method='RK45')
+        y_updated = solution['y'][:,-1]
+        
+        new_cell_mass = y_updated[:n_cells]
+        new_cluster_mass = y_updated[n_cells:]
+        
+        # Prevent
+        is_negative = new_cluster_mass < 0
+        new_cell_mass[idx_1d_inverse[is_negative]] -= new_cluster_mass[is_negative]
+        new_cluster_mass[is_negative] = 0.0
 
         # Change kg to instead be molec/cm3
         # kg -> mol -> mol/m3 -> molec/m3 -> molec/cm3
-        water_change *= avogadro * 1.0e-6 / (molar_mass_water * met.grid.area)
+        cell_h2o = new_cell_mass * avogadro * 1.0e-6 / (molar_mass_water * met.grid.area.flat[idx_1d_unique])
         
         # We only really track the radius - mass is just calculated based on radius so
         # don't need to update that
@@ -204,7 +225,7 @@ class aerosol:
         
         # Make sure that the water uptake is propagated back to the met field!
         # Change from kg -> mol -> molec -> molec/m3 -> molec/cm3 (NB: always unit depth)
-        met.h2o_molec_density += water_change
+        met.h2o_molec_density.flat[idx_1d_unique] = cell_h2o
         
         # Force recomputation of RHi on next request
         met.reset_rhi()
@@ -212,80 +233,69 @@ class aerosol:
         # Get rid of any particles which have hit a radius of zero
         self.cull_evaporated()
     
-    def grow_unlimited(self,met,dt):
-        if self.n_clusters <= 0:
-            return
-        
-        # Map the clusters to the grid boxes
-        x_idx = self.x_idx(met.grid)
-        y_idx = self.y_idx(met.grid)
-        h2o_local = met.available_water_mass
-        water_change = np.zeros(met.grid.shape)
-        old_cluster_mass = self.cluster_mass
-        new_cluster_mass = self.cluster_mass.copy()
-        
-        # We need to see which grid cells are being shared between clusters so that
-        # available water is shared
-        n_gridded = np.zeros(met.grid.shape)
-        for i_cluster in range(self.n_clusters):
-            n_gridded[y_idx[i_cluster],x_idx[i_cluster]] += 1
-            
-        for i_cluster in range(self.n_clusters):
-            i_y = y_idx[i_cluster]
-            i_x = x_idx[i_cluster]
-            
-            n_local = n_gridded[i_y,i_x]
-            ice_delta = h2o_local[i_y,i_x]/n_local
-            
-            # Make very sure that we don't go negative
-            # We have to change ice_delta rather than
-            previous_mass = old_cluster_mass[i_cluster]
-            if ice_delta < (-1.0 * previous_mass):
-                ice_delta = -1.0 * previous_mass
-                new_cluster_mass[i_cluster] = 0.0
-            else:
-                new_cluster_mass[i_cluster] = old_cluster_mass[i_cluster] + ice_delta
-            # Positive means water went to the cluster, so we take it from the field
-            water_change[i_y,i_x] -= ice_delta
-        # We only really track the radius - mass is just calculated based on radius so
-        # don't need to update that
-        self.radius = np.cbrt((new_cluster_mass/self.crystals_per_cluster)/self.__mass_factor)
-        # Make sure that the water uptake is propagated back to the met field!
-        # Change from kg -> mol -> molec -> molec/m3 -> molec/cm3 (NB: always unit depth)
-        water_change *= avogadro * 1.0e-6 / (molar_mass_water * met.grid.area)
-        met.h2o_molec_density += water_change
-        # Force recomputation of RHi on next request
-        met.reset_rhi()
-        # Get rid of any particles which have hit a radius of zero
-        self.cull_evaporated()
-    
-    def diffusion_limited_growth(self,met,alpha=0.5,rhi_gridded=None,radius=None):
-        # Total kg of ice taken up by each particle
+    @staticmethod
+    def calc_growth_rate_prefactors(p,T,e_sat,kelvin_effect,alpha=0.5):
         R_water = R_universal / molar_mass_water
-        if radius is None:
-            radius = self.radius
-        capacitance = radius
-        T = met.temperature_sample(self.y)
+        #capacitance = radius
         T_C = T-273.15
         # Thermal conductivity of air, W/m/K
         K = 2.4058e-2 * (1.0 + 0.00317*T_C - 2.1e-6*T_C*T_C)
         # Using Pruppacher and Klett 1997, with p0 = 1e5 Pa = 1e3 hPa
-        h2o_diffusivity = 1.0e-4 * 0.211 * (1e3/met.pressure_sample(self.y)) * np.power(T/273.15,1.94) #cm2/s -> m2/s
-        y_idx = self.y_idx(met.grid)
-        x_idx = self.x_idx(met.grid)
-        e_sat = met.p_sat_ice[y_idx] # Only varies with altitude; is in Pa, not hPa (!)
+        h2o_diffusivity = 1.0e-4 * 0.211 * (1e3/p) * np.power(T/273.15,1.94) #cm2/s -> m2/s
+        e_sat_Pa = e_sat * 100.0
         # Lohmann, Lüönd, and Mahrt eq 8.11 (2022 edition)
-        fdi = R_water * T / (h2o_diffusivity * e_sat)
+        fdi = R_water * T / (h2o_diffusivity * e_sat_Pa)
         Ls = atm_physics.latent_heat_sublimation(T)
         fki = (Ls/(K*T)) * ((Ls/(R_water*T))-1.0)
-        if rhi_gridded is None:
-            rhi_gridded = met.relative_humidity_ice
-        supersaturation_grid = rhi_gridded - 1.0 # fraction
-        supersaturation = np.zeros(T.size)
-        max_uptake = np.zeros(T.size)
-        for i in range(T.size):
-            supersaturation[i] = supersaturation_grid[y_idx[i],x_idx[i]]
-        if self.kelvin_effect:
+        #supersaturation = rhi - 1.0
+        
+        # For Kelvin effect calculations
+        # Defined in http://www.atmos-chem-phys.net/20/3209/2020/
+        T_critical = 647.096 # K
+        mu = 1.256 # universal critical exponent
+        B = 0.2358 # N/m
+        b = -0.625 # unitless
+        rho_ice = 997.0 # kg/m3
+        tau = 1.0 - (T/T_critical)
+        surface_tension = B*np.power(tau,mu)*(1.0 + b*tau)
+        a_k = 2.0 * surface_tension / (rho_ice * R_water * T)
+        #kelvin_term = np.where(radius > 1.0e-15,1.0 - np.exp(a_k/radius),0.0)
+        #supersaturation = supersaturation + kelvin_term
+        return alpha * 4.0 * np.pi / (fki + fdi), a_k
+    
+    @staticmethod
+    def calc_growth_rate_mini(radius,rhi,growth_prefactor,a_k,kelvin_effect):
+        capacitance = np.abs(radius)
+        supersaturation = rhi - 1.0
+        if kelvin_effect:
+            kelvin_term = np.where(radius > 1.0e-15,1.0 - np.exp(a_k/radius),0.0)
+            supersaturation += kelvin_term
+        return growth_prefactor * capacitance * supersaturation
+            
+    
+    @staticmethod
+    def calc_growth_rate(p,T,rhi,radius,e_sat,kelvin_effect,alpha=0.5):
+        # Calculate growth rate (kg ice/s) for a vector of
+        # particles
+        # p:     pressure in hPa
+        # T:     temperature in K
+        # rhi:   relative humidity as fraction
+        # e_sat: saturation pressure in hPa
+        # Total kg of ice taken up by each particle
+        R_water = R_universal / molar_mass_water
+        capacitance = radius
+        T_C = T-273.15
+        # Thermal conductivity of air, W/m/K
+        K = 2.4058e-2 * (1.0 + 0.00317*T_C - 2.1e-6*T_C*T_C)
+        # Using Pruppacher and Klett 1997, with p0 = 1e5 Pa = 1e3 hPa
+        h2o_diffusivity = 1.0e-4 * 0.211 * (1e3/p) * np.power(T/273.15,1.94) #cm2/s -> m2/s
+        e_sat_Pa = e_sat * 100.0
+        # Lohmann, Lüönd, and Mahrt eq 8.11 (2022 edition)
+        fdi = R_water * T / (h2o_diffusivity * e_sat_Pa)
+        Ls = atm_physics.latent_heat_sublimation(T)
+        fki = (Ls/(K*T)) * ((Ls/(R_water*T))-1.0)
+        supersaturation = rhi - 1.0
+        if kelvin_effect:
             # Defined in http://www.atmos-chem-phys.net/20/3209/2020/
             T_critical = 647.096 # K
             mu = 1.256 # universal critical exponent
@@ -298,6 +308,22 @@ class aerosol:
             kelvin_term = np.where(radius > 1.0e-15,1.0 - np.exp(a_k/radius),0.0)
             supersaturation = supersaturation + kelvin_term
         return alpha * 4.0 * np.pi * capacitance * supersaturation / (fki + fdi)
+    
+    def diffusion_limited_growth(self,met,alpha=0.5,rhi_gridded=None,radius=None):
+        # Total kg of ice taken up by each particle per second
+        if radius is None:
+            radius = self.radius
+        T_K = met.temperature_sample(self.y)
+        y_idx = self.y_idx(met.grid)
+        x_idx = self.x_idx(met.grid)
+        e_sat_hPa = 0.01 * met.p_sat_ice[y_idx] # Only varies with altitude; is in Pa, not hPa (!)
+        if rhi_gridded is None:
+            rhi_gridded = met.relative_humidity_ice
+        #rhi_frac = np.zeros(T.size)
+        #for i in range(T.size):
+        #    rhi_frac[i] = rhi_gridded[y_idx[i],x_idx[i]]
+        rhi_frac = rhi_gridded[y_idx,x_idx]
+        return calc_growth_rate(p_hPa,T_K,rhi_frac,radius,e_sat_hPa)
     
     # Vectors of the x and y indices corresponding to the current cluster centroid locations
     def x_idx(self,grid):
