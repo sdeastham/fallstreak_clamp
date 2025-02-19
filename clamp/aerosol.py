@@ -135,6 +135,7 @@ class aerosol:
         # New water mass by cluster, change in gridded water mass (both in kg)
         return new_cluster_mass, water_change
     
+    # Run growth on all clusters simultaneously
     def grow(self,met,dt):
         import scipy.integrate as sci_int
         
@@ -188,7 +189,7 @@ class aerosol:
             # Translate the kg of water in each relevant cell back into an RHi for the aerosol
             cell_rhi_per_Pa = kg_to_rhi_per_Pa * y[:n_cells]
             updated_rhi_aerosol = cell_rhi_per_Pa[idx_1d_inverse] * p_aerosol * 100.0
-            #print(updated_rhi_aerosol)
+            
             # Invert updated aerosol mass to get radius
             root_arg = 3.0*(y[n_cells:]/self.crystals_per_cluster)/(4.0*np.pi*997.0)
             new_radius = np.cbrt(root_arg)
@@ -196,11 +197,12 @@ class aerosol:
                 a_k,self.kelvin_effect) * self.crystals_per_cluster
             
             dmdt_cells = np.matmul(aero_to_cells,dmdt_aerosol)
+            #dmdt_cells = np.zeros(n_cells)
+            #for i_cell in range(n_cells):
+            #    dmdt_cells[i_cell] = -1.0 * np.sum(dmdt_aerosol[idx_1d == idx_1d_unique[i_cell]])
             dmdt = np.zeros(y.size)
             dmdt[:n_cells] = dmdt_cells
             dmdt[n_cells:] = dmdt_aerosol
-            
-            #print(f'{updated_rhi_aerosol[0]:8.2%}, arg={root_arg[0]:12.4e}, m={y[n_cells]:12.4e}, r={new_radius[0]:12.4e}, dmdt_aero={dmdt_aerosol[0]:12.4e}, dmdt_cell={dmdt_cells[0]:12.4e}')
             
             return dmdt
         
@@ -210,9 +212,12 @@ class aerosol:
         new_cell_mass = y_updated[:n_cells]
         new_cluster_mass = y_updated[n_cells:]
         
-        # Prevent
+        # Prevent cells going negative
         is_negative = new_cluster_mass < 0
-        new_cell_mass[idx_1d_inverse[is_negative]] -= new_cluster_mass[is_negative]
+        for i_cluster in range(self.n_clusters):
+            if not is_negative[i_cluster]:
+                continue
+            new_cell_mass[idx_1d_inverse[i_cluster]] -= new_cluster_mass[i_cluster]
         new_cluster_mass[is_negative] = 0.0
 
         # Change kg to instead be molec/cm3
@@ -226,6 +231,114 @@ class aerosol:
         # Make sure that the water uptake is propagated back to the met field!
         # Change from kg -> mol -> molec -> molec/m3 -> molec/cm3 (NB: always unit depth)
         met.h2o_molec_density.flat[idx_1d_unique] = cell_h2o
+        
+        # Force recomputation of RHi on next request
+        met.reset_rhi()
+
+        # Get rid of any particles which have hit a radius of zero
+        self.cull_evaporated()
+    
+    # Run growth one cell at a time
+    def grow_serial(self,met,dt):
+        import scipy.integrate as sci_int
+        
+        if self.n_clusters <= 0:
+            return
+        
+        # Map the clusters to the grid boxes
+        x_idx = self.x_idx(met.grid)
+        y_idx = self.y_idx(met.grid)
+        cluster_mass = self.cluster_mass # kg per cluster
+        
+        idx_1d = (y_idx * met.grid.nx) + x_idx
+        
+        idx_1d_unique, idx_1d_mapping, idx_1d_inverse = np.unique(idx_1d,return_index=True,return_inverse=True)
+        n_cells = idx_1d_unique.size
+        
+        cell_h2o_old = met.h2o_mass.flat[idx_1d_unique]
+        
+        # Extract the met values which will stay constant during integration
+        p_aerosol = met.pressure_sample(self.y) # hPa
+        T_aerosol = met.temperature_sample(self.y) # K
+        e_sat_aerosol = 0.01 * met.p_sat_ice[y_idx] # Only varies with altitude; is in Pa, not hPa so convert
+        rhi_aerosol = met.relative_humidity_ice.flat[idx_1d] # Fraction
+
+        # We need the factor necessary to convert kg water in each grid cell to RHi
+        y_unique = y_idx[idx_1d_mapping]
+        T_cells = met.temperature_sample(y_unique)
+        e_sat_cells = met.p_sat_ice[y_unique]
+        
+        # Convert kg/cell to molec/cm3
+        kg_to_molec_dens = avogadro / (1.0e6 * molar_mass_water * met.grid.area.flat[idx_1d_unique])
+        kg_to_p_h2o_Pa = (kg_to_molec_dens / met.air_molec_density_2D.flat[idx_1d_unique])
+        kg_to_rhi_per_Pa = kg_to_p_h2o_Pa / e_sat_cells
+        
+        # Calculate the unchanged prefactors which can be reused for every re-evaluation
+        growth_prefactor, a_k = self.calc_growth_rate_prefactors(p_aerosol,T_aerosol,
+                                                                 e_sat_aerosol,self.kelvin_effect,alpha=0.5)
+        
+        cell_h2o_result = np.zeros(n_cells)
+        cluster_mass_result = np.zeros(self.n_clusters)
+        
+        for i_cell in range(n_cells):
+            target_cell = idx_1d_unique[i_cell]
+            cluster_idx = idx_1d == target_cell
+            n_aero = np.sum(cluster_idx)
+            n_vars = 1 + n_aero
+            #print('n_aero', n_aero)
+        
+            # y is expressed in kg of water to facilitate the conservation equation
+            y = np.zeros(n_vars)
+            y[0] = cell_h2o_old[i_cell]
+            y[1:] = cluster_mass[cluster_idx]
+            cell_prefactor = growth_prefactor[cluster_idx]
+            cell_a_k = a_k[cluster_idx]
+            local_kg_to_rhi_per_Pa = kg_to_rhi_per_Pa[i_cell]
+            local_p_aerosol = p_aerosol[cluster_idx]
+
+            def rhs(t,y):
+                # Translate the kg of water in each relevant cell back into an RHi for the aerosol
+                cell_rhi_per_Pa = local_kg_to_rhi_per_Pa * y[0]
+                # Using p_aerosol results in Ostwald ripening - may not be desirable!
+                updated_rhi_aerosol = cell_rhi_per_Pa * local_p_aerosol * 100.0
+
+                # Invert updated aerosol mass to get radius
+                root_arg = 3.0*(y[1:]/self.crystals_per_cluster)/(4.0*np.pi*997.0)
+                new_radius = np.cbrt(root_arg)
+                dmdt_aerosol = self.calc_growth_rate_mini(new_radius,updated_rhi_aerosol,cell_prefactor,
+                    cell_a_k,self.kelvin_effect) * self.crystals_per_cluster
+
+                dmdt_cells = -1.0 * np.sum(dmdt_aerosol)
+                dmdt = np.zeros(y.size)
+                dmdt[0] = dmdt_cells
+                dmdt[1:] = dmdt_aerosol
+
+                return dmdt
+
+            solution = sci_int.solve_ivp(rhs,[0,dt],y,method='RK45')
+            y_updated = solution['y'][:,-1]
+
+            new_cell_mass = y_updated[0]
+            new_cluster_mass = y_updated[1:]
+            
+            #print(new_cluster_mass)
+
+            # Prevent
+            is_negative = new_cluster_mass < 0
+            new_cell_mass -= np.sum(new_cluster_mass[is_negative])
+            new_cluster_mass[is_negative] = 0.0
+
+            # Store the result
+            cell_h2o_result[i_cell] = new_cell_mass
+            cluster_mass_result[cluster_idx] = new_cluster_mass
+
+        # We only really track the radius - mass is just calculated based on radius so
+        # don't need to update that
+        self.radius = np.cbrt((cluster_mass_result/self.crystals_per_cluster)/self.__mass_factor)
+
+        # Make sure that the water uptake is propagated back to the met field!
+        # Change from kg -> mol -> molec -> molec/m3 -> molec/cm3 (NB: always unit depth)
+        met.h2o_molec_density.flat[idx_1d_unique] = cell_h2o_result * avogadro * 1.0e-6 / (molar_mass_water * met.grid.area.flat[idx_1d_unique])
         
         # Force recomputation of RHi on next request
         met.reset_rhi()
