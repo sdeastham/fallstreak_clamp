@@ -9,7 +9,8 @@ class aerosol:
     __mass_factor = density * np.pi * 4.0 / 3.0
     def __init__(self,n_crystals,plume_width,plume_depth,n_clusters=1e3,r_init=1.0e-9,
                  diffusion_limited=True,use_predictor_corrector_for_growth=True,
-                 y_boundary=-np.inf,rng=None,use_kelvin_effect=False):
+                 y_boundary=-np.inf,rng=None,use_kelvin_effect=False,
+                 n_clusters_max=1e6):
         # Kelvin effect is off by default as it matters most:
         #  a) during vortex sinking; and
         #  b) when particles compete in late contrail life.
@@ -25,21 +26,27 @@ class aerosol:
             rng = np.random.default_rng(rng)
         
         cluster_size = n_crystals/n_clusters
-        n_clusters_int = int(n_clusters)
-        self.crystals_per_cluster = cluster_size
+        n_clusters_max_int = int(max(n_clusters,n_clusters_max))
+        n_clusters_init_int = int(n_clusters)
         
-        # These will need to be updated
-        self.n_clusters = n_clusters_int
-        self.cluster_ids = np.arange(n_clusters_int)
-        self.radius = np.zeros(n_clusters_int) + r_init # 1 nm initial size
-        self.x = (rng.random(n_clusters_int) - 0.5) * plume_width
-        self.y = (rng.random(n_clusters_int) - 1.0) * plume_depth
+        # These fields change during the simulation in value and size
+        self.n_clusters = n_clusters_init_int
+        self.cluster_ids = np.arange(n_clusters_init_int)
+        self.crystals_per_cluster = np.zeros(n_clusters_init_int) + cluster_size
+        
+        self.radius = np.zeros(n_clusters_init_int) + r_init # 1 nm initial size
+        self.x = (rng.random(n_clusters_init_int) - 0.5) * plume_width
+        self.y = (rng.random(n_clusters_init_int) - 1.0) * plume_depth
         
         # Aerosol which goes below this point is treated as instantly evaporated
         self.y_boundary = y_boundary
+        
+        # Track the next available index for point insertion
+        self.n_spawned = n_clusters_init_int
 
         # Keep these for future reference
-        self.n_clusters_initial = n_clusters_int
+        self.n_clusters_max = n_clusters_max_int
+        self.n_clusters_initial = n_clusters_init_int
         self.x_init = self.x.copy()
         self.y_init = self.y.copy()
         self.diffusion_limited = diffusion_limited
@@ -62,7 +69,7 @@ class aerosol:
     def surface_area(self):
         # total surface area of crystals in m2
         r = self.radius
-        return 4.0 * np.pi * np.sum(r*r) * self.crystals_per_cluster
+        return 4.0 * np.pi * np.sum(r*r*self.crystals_per_cluster)
     
     # Methods
     def calc_fall_speed(self,met):
@@ -93,6 +100,7 @@ class aerosol:
         # to define the distribution. Each cluster will still have
         # the same number of crystals, but the radii will be defined
         # to ensure that the log-normal distribution is respected.
+        # This only works when all the clusters have the same crystal count!
         import scipy.special
         total_mass = np.sum(self.cluster_mass)
         # Properties of the number distribution
@@ -109,7 +117,7 @@ class aerosol:
             arg = scipy.special.erfinv(2.0*frac_next - 1)
             upper_erf = scipy.special.erf(arg-offset)
             volume_fraction = 0.5*(upper_erf - lower_erf)
-            mass_per_crystal = total_mass * volume_fraction / self.crystals_per_cluster
+            mass_per_crystal = total_mass * volume_fraction / self.crystals_per_cluster[i_cluster]
             self.radius[i_cluster] = np.cbrt(mass_per_crystal / self.__mass_factor)
     
     @staticmethod
@@ -238,114 +246,6 @@ class aerosol:
         # Get rid of any particles which have hit a radius of zero
         self.cull_evaporated()
     
-    # Run growth one cell at a time
-    def grow_serial(self,met,dt):
-        import scipy.integrate as sci_int
-        
-        if self.n_clusters <= 0:
-            return
-        
-        # Map the clusters to the grid boxes
-        x_idx = self.x_idx(met.grid)
-        y_idx = self.y_idx(met.grid)
-        cluster_mass = self.cluster_mass # kg per cluster
-        
-        idx_1d = (y_idx * met.grid.nx) + x_idx
-        
-        idx_1d_unique, idx_1d_mapping, idx_1d_inverse = np.unique(idx_1d,return_index=True,return_inverse=True)
-        n_cells = idx_1d_unique.size
-        
-        cell_h2o_old = met.h2o_mass.flat[idx_1d_unique]
-        
-        # Extract the met values which will stay constant during integration
-        p_aerosol = met.pressure_sample(self.y) # hPa
-        T_aerosol = met.temperature_sample(self.y) # K
-        e_sat_aerosol = 0.01 * met.p_sat_ice[y_idx] # Only varies with altitude; is in Pa, not hPa so convert
-        rhi_aerosol = met.relative_humidity_ice.flat[idx_1d] # Fraction
-
-        # We need the factor necessary to convert kg water in each grid cell to RHi
-        y_unique = y_idx[idx_1d_mapping]
-        T_cells = met.temperature_sample(y_unique)
-        e_sat_cells = met.p_sat_ice[y_unique]
-        
-        # Convert kg/cell to molec/cm3
-        kg_to_molec_dens = avogadro / (1.0e6 * molar_mass_water * met.grid.area.flat[idx_1d_unique])
-        kg_to_p_h2o_Pa = (kg_to_molec_dens / met.air_molec_density_2D.flat[idx_1d_unique])
-        kg_to_rhi_per_Pa = kg_to_p_h2o_Pa / e_sat_cells
-        
-        # Calculate the unchanged prefactors which can be reused for every re-evaluation
-        growth_prefactor, a_k = self.calc_growth_rate_prefactors(p_aerosol,T_aerosol,
-                                                                 e_sat_aerosol,self.kelvin_effect,alpha=0.5)
-        
-        cell_h2o_result = np.zeros(n_cells)
-        cluster_mass_result = np.zeros(self.n_clusters)
-        
-        for i_cell in range(n_cells):
-            target_cell = idx_1d_unique[i_cell]
-            cluster_idx = idx_1d == target_cell
-            n_aero = np.sum(cluster_idx)
-            n_vars = 1 + n_aero
-            #print('n_aero', n_aero)
-        
-            # y is expressed in kg of water to facilitate the conservation equation
-            y = np.zeros(n_vars)
-            y[0] = cell_h2o_old[i_cell]
-            y[1:] = cluster_mass[cluster_idx]
-            cell_prefactor = growth_prefactor[cluster_idx]
-            cell_a_k = a_k[cluster_idx]
-            local_kg_to_rhi_per_Pa = kg_to_rhi_per_Pa[i_cell]
-            local_p_aerosol = p_aerosol[cluster_idx]
-
-            def rhs(t,y):
-                # Translate the kg of water in each relevant cell back into an RHi for the aerosol
-                cell_rhi_per_Pa = local_kg_to_rhi_per_Pa * y[0]
-                # Using p_aerosol results in Ostwald ripening - may not be desirable!
-                updated_rhi_aerosol = cell_rhi_per_Pa * local_p_aerosol * 100.0
-
-                # Invert updated aerosol mass to get radius
-                root_arg = 3.0*(y[1:]/self.crystals_per_cluster)/(4.0*np.pi*997.0)
-                new_radius = np.cbrt(root_arg)
-                dmdt_aerosol = self.calc_growth_rate_mini(new_radius,updated_rhi_aerosol,cell_prefactor,
-                    cell_a_k,self.kelvin_effect) * self.crystals_per_cluster
-
-                dmdt_cells = -1.0 * np.sum(dmdt_aerosol)
-                dmdt = np.zeros(y.size)
-                dmdt[0] = dmdt_cells
-                dmdt[1:] = dmdt_aerosol
-
-                return dmdt
-
-            solution = sci_int.solve_ivp(rhs,[0,dt],y,method='RK45')
-            y_updated = solution['y'][:,-1]
-
-            new_cell_mass = y_updated[0]
-            new_cluster_mass = y_updated[1:]
-            
-            #print(new_cluster_mass)
-
-            # Prevent
-            is_negative = new_cluster_mass < 0
-            new_cell_mass -= np.sum(new_cluster_mass[is_negative])
-            new_cluster_mass[is_negative] = 0.0
-
-            # Store the result
-            cell_h2o_result[i_cell] = new_cell_mass
-            cluster_mass_result[cluster_idx] = new_cluster_mass
-
-        # We only really track the radius - mass is just calculated based on radius so
-        # don't need to update that
-        self.radius = np.cbrt((cluster_mass_result/self.crystals_per_cluster)/self.__mass_factor)
-
-        # Make sure that the water uptake is propagated back to the met field!
-        # Change from kg -> mol -> molec -> molec/m3 -> molec/cm3 (NB: always unit depth)
-        met.h2o_molec_density.flat[idx_1d_unique] = cell_h2o_result * avogadro * 1.0e-6 / (molar_mass_water * met.grid.area.flat[idx_1d_unique])
-        
-        # Force recomputation of RHi on next request
-        met.reset_rhi()
-
-        # Get rid of any particles which have hit a radius of zero
-        self.cull_evaporated()
-    
     @staticmethod
     def calc_growth_rate_prefactors(p,T,e_sat,kelvin_effect,alpha=0.5):
         R_water = R_universal / molar_mass_water
@@ -452,6 +352,7 @@ class aerosol:
         self.radius = self.radius[live]
         self.x = self.x[live]
         self.y = self.y[live]
+        self.crystals_per_cluster = self.crystals_per_cluster[live]
         self.n_clusters = len(self.x)
         self.cluster_ids = self.cluster_ids[live]
         
@@ -464,3 +365,48 @@ class aerosol:
         for x,y,m in zip(x_idx,y_idx,m_vec):
             iwc[y,x] += m
         return iwc/grid.area # kg -> kg/m3
+    
+class aerosol_interp(aerosol):
+    @property
+    def points(self):
+        xy = np.zeros((self.n_clusters,2))
+        xy[:,0] = self.x
+        xy[:,1] = self.y
+        return xy
+    
+    def triangulate(self):
+        from scipy.spatial import Delaunay
+        self.tri = Delaunay(self.points)
+    
+    def assign_grid(self,grid):
+        n_cells = grid.nx * grid.ny
+        grid_xy = np.zeros((n_cells,2))
+        grid_x, grid_y = np.meshgrid(grid.x_mid,grid.y_mid)
+        grid_xy[:,0] = grid_y.ravel()
+        grid_xy[:,1] = grid_x.ravel()
+        self.grid_mapping = self.tri.find_simplex(grid_xy)
+        
+    def clusters_per_cell(self,grid):
+        count_grid = np.zeros((grid.ny,grid.nx))
+        x_idx = self.x_idx(grid)
+        y_idx = self.y_idx(grid)
+        for i in range(self.n_clusters):
+            count_grid[y_idx[i],x_idx[i]] += 1
+        return count_grid
+    
+    # Need assign_grid to have been called first! 
+    def interp_voids(self,grid):
+        # Create new clusters at the center of any cell which is
+        # within our convex hull but does not currently contain
+        # a cluster
+        self.assign_grid(grid) # Regenerate grid mapping
+        clusters_per_cell = self.clusters_per_cell(grid)
+        void_cells = np.logical_and(self.grid_mapping >= -1,clusters_per_cell == 0)
+        # How many new particles do we need?
+        n_new = void_cells.size
+        # Where should they go?
+        grid_x, grid_y = np.meshgrid(grid.x_mid,grid.y_mid)
+        x_new = grid_x[void_cells]
+        y_new = grid_y[void_cells]
+        
+        
