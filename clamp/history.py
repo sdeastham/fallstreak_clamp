@@ -12,7 +12,7 @@ class history_data_obj:
         # Store the dimensions of arrays which might be extended over time
         self.i_store = 0
         self.n_max = n_t
-        n_pts = aerosol_pop.n_clusters_initial
+        n_pts = aerosol_pop.n_clusters_max
         
         # Registries of variables with different dimensionalities
         self.vars_1d_variable = [] # 1D vectors which change size over time
@@ -27,7 +27,8 @@ class history_data_obj:
         self.store_point_timeseries = store_point_timeseries
         if self.store_point_timeseries:
             self.vars_p += ['x','y','radius','rhi']
-            self.vars_0d += ['crystals_per_cluster']
+            #self.vars_0d += ['crystals_per_cluster']
+            self.vars_p += ['crystals_per_cluster']
         
         for var in self.vars_0d:
             setattr(self,var,np.zeros(n_t) + np.nan)
@@ -57,7 +58,7 @@ class history_data_obj:
         # 0D variables
         self.t[i] = t
         self.mass[i] = np.sum(aerosol_pop.cluster_mass) # kg ice/m
-        self.n_total[i] = aerosol_pop.n_clusters*aerosol_pop.crystals_per_cluster # #/m
+        self.n_total[i] = np.sum(aerosol_pop.crystals_per_cluster) # #/m
         self.area[i] = aerosol_pop.surface_area # m2
 
         grid = met.grid
@@ -84,7 +85,7 @@ class history_data_obj:
         # Append data to the array
         i = self.i_store
         self.t[i] = t
-        self.crystals_per_cluster[i] = aerosol_pop.crystals_per_cluster
+        self.crystals_per_cluster[i,aerosol_pop.cluster_ids] = aerosol_pop.crystals_per_cluster
         x = aerosol_pop.x
         y = aerosol_pop.y
         self.x[i,aerosol_pop.cluster_ids] = x
@@ -135,7 +136,8 @@ class history_data_obj:
         # Return the total ice mass in each cluster, in kg/cluster
         r = self.radius
         mass = r * r * r * np.pi * (4.0/3.0) * 997.0 # t x N
-        return np.einsum('i,ij->ij',self.crystals_per_cluster,mass)
+        #return np.einsum('i,ij->ij',self.crystals_per_cluster,mass)
+        return self.crystals_per_cluster * mass
     
     # Methods
     #def save(self,fname):

@@ -5,7 +5,8 @@ import scipy.sparse
 import atm_physics
 from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
 
-from clamp.aerosol import aerosol
+#from clamp.aerosol import aerosol
+from clamp.aerosol import aerosol_nn_split as aerosol
 from clamp.grid import grid_obj
 from clamp.history import history_data_obj
 from clamp.contrail_properties import contrail_init
@@ -47,7 +48,7 @@ class simulator_obj:
         
         # Do we expand the domain to follow RHi loss? This can slow down the code substantially
         self.check_rhi = False
-    
+        
     def advance(self,dt=None,subcycle=True,extension_factor=10.0):
         if dt is None:
             dt = self.dt_default
@@ -68,6 +69,10 @@ class simulator_obj:
                     break
                 self.aerosol.settle(self.met,dt_sub,recompute_v=False)
                 self.check_grid(extension_factor=extension_factor)
+                if self.calc_tri:
+                    # Force recomputation of triangulation
+                    self.aerosol.clear()
+                    self.aerosol.assign_grid(self.met.grid)
                 self.aerosol.grow(self.met,dt_sub)
                 dt_sum += dt_sub
                 n_subcycles += 1
