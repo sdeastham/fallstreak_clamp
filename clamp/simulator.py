@@ -69,10 +69,8 @@ class simulator_obj:
                     break
                 self.aerosol.settle(self.met,dt_sub,recompute_v=False)
                 self.check_grid(extension_factor=extension_factor)
-                if self.calc_tri:
-                    # Force recomputation of triangulation
-                    self.aerosol.clear()
-                    self.aerosol.assign_grid(self.met.grid)
+                # Force recomputation of triangulation
+                self.aerosol.clear()
                 self.aerosol.grow(self.met,dt_sub)
                 dt_sum += dt_sub
                 n_subcycles += 1

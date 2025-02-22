@@ -55,7 +55,11 @@ class aerosol:
         self.pc_growth = use_predictor_corrector_for_growth
         self.kelvin_effect = use_kelvin_effect
         self.share_saturation = True
-        
+    
+    def clear(self):
+        # Gets overridden by subclasses
+        return
+    
     @property
     def mass(self):
         # mass per CRYSTAL in a cluster
@@ -369,8 +373,8 @@ import scipy.spatial
 import matplotlib.path
 class aerosol_tri(aerosol):
     def __init__(self,*args,**kwargs):
-        #super().__init__(*args,**kwargs)
-        aerosol.__init__(self,*args,**kwargs)
+        super().__init__(*args,**kwargs)
+        #aerosol.__init__(self,*args,**kwargs)
         self.clear()
     
     def clear(self):
@@ -384,10 +388,10 @@ class aerosol_tri(aerosol):
     @property
     def points(self):
         if self._points is None:
-            xy = np.zeros((self.n_clusters,2))
-            xy[:,0] = self.x
-            xy[:,1] = self.y
-            self._points = xy
+            #xy = np.zeros((self.n_clusters,2))
+            #xy[:,0] = self.x
+            #xy[:,1] = self.y
+            self._points = np.c_[self.x,self.y] #xy
         return self._points
     
     @property
@@ -462,7 +466,16 @@ class aerosol_tri(aerosol):
         in_contrail = mapping_1d >= 0
         self.grid_mapping = np.zeros((grid.ny,grid.nx)) + np.nan
         self.grid_mapping.flat[in_contrail] = mapping_1d[in_contrail]
-        
+    
+    def in_contrail(self,x,y):
+        # Find out which of a set of points lies within the convex
+        # hull of the contrail
+        hull = self.hull
+        xy_hull = self.points[hull.vertices,:]
+        hullpath = matplotlib.path.Path(xy_hull)
+        xy = np.c_[x.ravel(),y.ravel()]
+        return np.reshape(hullpath.contains_points(xy),x.shape)
+    
     def clusters_per_cell(self,grid):
         count_grid = np.zeros((grid.ny,grid.nx))
         x_idx = self.x_idx(grid)
@@ -519,6 +532,7 @@ class aerosol_nn_split(aerosol_tri):
         super().__init__(*args,**kwargs)
     
     def grow(self,met,dt):
+        # If no clusters, nothing to do!
         if self.n_clusters == 0:
             return
         
@@ -536,26 +550,38 @@ class aerosol_nn_split(aerosol_tri):
             #TODO: Implement merging
             raise ValueError('Cluster merging not yet implemented')
         
-        if self.fill_voids:
+        # Need at least three points to make a hull
+        if self.fill_voids and self.n_clusters > 2:
             # Regenerate this even if it was calculated before - it has changed!
             clusters_per_cell, cluster_parents = self.clusters_per_cell(grid)
         
             # Assign all grid cells to at least one cluster
-            self.assign_grid(grid) # Regenerate grid mapping
+            #self.assign_grid(grid) # Regenerate grid mapping
             grid_x, grid_y = np.meshgrid(grid.x_mid,grid.y_mid) # shape of grid_x is [ny,nx]
             
             # Parent cells of the existing grid cells
             x_idx = self.x_idx(met.grid)
             y_idx = self.y_idx(met.grid)
             idx_1d = (y_idx * met.grid.nx) + x_idx
-
+            
             # Identify cells which are within the convex hull but do not contain clusters
-            needs_assignment = np.logical_and(clusters_per_cell == 0,np.logical_not(np.isnan(self.grid_mapping)))
+            in_contrail = self.in_contrail(grid_x,grid_y)
+            needs_assignment = np.logical_and(clusters_per_cell == 0,in_contrail)
             n_extra = np.sum(needs_assignment)
+            
+            # Skip remaining logic if not needed
+            if n_extra == 0:
+                super().grow(met,dt)
+                return
+            
             idx_1d_extra = np.flatnonzero(needs_assignment)
             xy_extra = np.c_[grid_x[needs_assignment],grid_y[needs_assignment]]
             nn_distances, nn_cluster_idx = self.tree.query(xy_extra)
             
+            #TODO: Filter by nn_distances < self.max_separation
+            # Randomly permute the remaining points
+            # Add sequentially, keeping the x and y positions
+            # For each new point check whether min(dx^2 + dy^2) < max_sep^2
             n_new = n_extra
             
             areas_1d = grid.area.flat
@@ -568,11 +594,18 @@ class aerosol_nn_split(aerosol_tri):
             cluster_ids_new = np.zeros(n_clusters_new)
             
             # Copy in old values
+            x_new[:self.n_clusters] = self.x
+            y_new[:self.n_clusters] = self.y
             crystals_per_cluster_new[:self.n_clusters] = self.crystals_per_cluster
             radius_new[:self.n_clusters] = self.radius
-            radius_new[:self.n_clusters] = self.radius
             cluster_ids_new[:self.n_clusters] = self.cluster_ids
+            
+            # Assign new cluster IDs
             cluster_ids_new[self.n_clusters:] = np.arange(self.n_spawned,self.n_spawned + n_new).astype(int)
+            
+            # Provide 1D views on the grid (.flat would provide an iterator)
+            grid_x_flat = grid_x.ravel()
+            grid_y_flat = grid_y.ravel()
             
             i_max = self.n_clusters
             for i_cluster in range(self.n_clusters):
@@ -589,8 +622,8 @@ class aerosol_nn_split(aerosol_tri):
                 crystals_per_cluster_new[i_cluster] = num_dens * source_area
                 i_children = range(i_max,i_max+n_children)
                 crystals_per_cluster_new[i_children] = num_dens * child_areas
-                x_new[i_children] = grid_x.flat[idx_children]
-                y_new[i_children] = grid_y.flat[idx_children]
+                x_new[i_children] = grid_x_flat[idx_children]
+                y_new[i_children] = grid_y_flat[idx_children]
                 radius_new[i_children] = radius_new[i_cluster]
                 i_max += n_children
             
@@ -602,7 +635,6 @@ class aerosol_nn_split(aerosol_tri):
             self.radius = radius_new
             self.crystals_per_cluster = crystals_per_cluster_new
             self.n_spawned += n_new
-                
         
         # Grow as before
         super().grow(met,dt)
