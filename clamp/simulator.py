@@ -16,7 +16,7 @@ from clamp.contrail_properties import contrail_init
 class simulator_obj:
     def __init__(self,grid_opts,met_opts,aerosol_opts,rng_seed=None,dt_default: float=60.0,
                  share_initial_water=True,init_lognormal: bool=True,lognorm_standard_deviation: float=1.5,
-                 store_point_timeseries: bool=False, met_type: str='layer'):
+                 store_point_timeseries: bool=False, met_type: str='layer', nx_max: int=0):
         if met_type == 'layer':
             from clamp.met import met_obj
         elif met_type == 'arbitrary':
@@ -49,6 +49,10 @@ class simulator_obj:
         # Do we expand the domain to follow RHi loss? This can slow down the code substantially
         self.check_rhi = False
         
+        # Do we use an adaptive grid?
+        self.adaptive_grid = nx_max > 0
+        self.nx_max = nx_max
+        
     def advance(self,dt=None,subcycle=True,extension_factor=10.0):
         if dt is None:
             dt = self.dt_default
@@ -75,6 +79,7 @@ class simulator_obj:
                 dt_sum += dt_sub
                 n_subcycles += 1
             # Horizontal advection (aerosol and water move together)
+            # Includes diffusion
             self.aerosol.advect(self.met,dt)
             # Updrafts/subsidence
             if np.abs(self.met.omega) > 0:
@@ -83,7 +88,11 @@ class simulator_obj:
                 delta_p = self.met.omega * dt
                 self.met.apply_updraft(dt)
                 self.aerosol.y = self.met.pressures_to_altitudes(p_before + delta_p)
-            #TODO: Diffusion and turbulent dispersion
+            if self.adaptive_grid:
+                self.adapt_grid()
+                if self.aerosol.fill_voids:
+                    self.aerosol.max_separation = self.met.grid.dx
+            #TODO: Turbulent dispersion
         self.t += dt
     
     def run_case(self,dt_store=300,n_hours=12,n_bins=100,verbose=True,store_iwc=True,store_rhi=True,extension_factor=5.0):
@@ -139,7 +148,46 @@ class simulator_obj:
                     pbar.update(int(n_hours*3600-t_prev))
                     break
                 pbar.update(int(t-t_prev))
+    
+    def adapt_grid(self):
+        # Degrade grid resolution to keep number of grid cells within
+        # a target range
+        # Assume for now that we will only deal with horizontal grid
+        # resolution changes
+        grid = self.met.grid
+        n_reduce_x = 1
+        while np.ceil(grid.nx/n_reduce_x) > self.nx_max:
+            n_reduce_x *= 2
         
+        # Skip if nothing needs to be done
+        if n_reduce_x == 1:
+            return
+        
+        # Unlikely that we have a power-of-two number of cells
+        nx_old = self.met.grid.nx
+        dx_old = self.met.grid.dx
+        dx_new = dx_old * n_reduce_x
+        nx_new = int(np.ceil(nx_old/n_reduce_x))
+        
+        # Pad the array
+        h2o_old = np.zeros((grid.ny,nx_new*n_reduce_x))
+        h2o_old[:,:nx_old] = self.met.h2o_molec_density.copy()
+        for ix in range(nx_old,nx_new):
+            h2o_old[:,ix] = self.met.h2o_1d[:,-1]
+        # Take the average of every n_reduce_x columns
+        h2o_new = np.mean(h2o_old.reshape(grid.ny,nx_new,n_reduce_x),axis=-1)
+        
+        # Now assign and update the grid
+        x_range = [grid.x_edge[0],dx_new*nx_new+grid.x_edge[0]]
+        self.met.grid.update_x(x_range,dx_new,force_2d=True)
+        self.met.h2o_molec_density_background = np.tile(self.met.h2o_1D[:,None],
+                                                         (1,grid.nx))
+        self.met.h2o_molec_density = h2o_new
+        
+        # Reset the advection arrays
+        self.met.stored_dt = None
+        self.met.reset_rhi()
+    
     def check_grid(self,x_buffer=5.0e3,extension_factor=10,
                    base_buffer=250.0,ceil_buffer=100.0):
         # x_buffer: minimum distance between the grid edge and the contrail
@@ -254,7 +302,7 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
                flight_velocity: float=250.0,
                fuel_rate: float=3.0, updraft_cm_s: float=0.0,
                sanity_check: bool=True,
-               store_point_timeseries: bool=False):
+               store_point_timeseries: bool=False,**kwargs):
     x_range = [-1500,1500]
     y_range = [min(-1.2 * layer_depth,-1*(500+layer_depth)),200]
     #soot_ei = 2.8e14 # particles/kg
@@ -284,7 +332,7 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
     return simulator_obj(grid_opts,met_opts,aerosol_opts,rng_seed=rng_seed,dt_default=time_step,
                          share_initial_water=share_initial_water,init_lognormal=init_lognormal,
                          lognorm_standard_deviation=lognorm_standard_deviation,
-                         store_point_timeseries=store_point_timeseries)
+                         store_point_timeseries=store_point_timeseries,**kwargs)
 
 def setup_case_arbitrary(  p_flight=200.0,dx=100,dy=10,rng_seed=None,
                            diffusion_limited=True,use_predictor_corrector_for_growth=True,
@@ -302,7 +350,7 @@ def setup_case_arbitrary(  p_flight=200.0,dx=100,dy=10,rng_seed=None,
                            T_met: nptyping.ArrayLike = [],
                            rhi_met: nptyping.ArrayLike = [],
                            shear_met: nptyping.ArrayLike = [],
-                           initial_y_depth=2000):
+                           initial_y_depth=2000,**kwargs):
     
     x_range = [-1500,1500]
     y_range = [-initial_y_depth,200]
@@ -329,7 +377,7 @@ def setup_case_arbitrary(  p_flight=200.0,dx=100,dy=10,rng_seed=None,
     return simulator_obj(grid_opts,met_opts,aerosol_opts,rng_seed=rng_seed,dt_default=time_step,
                          share_initial_water=share_initial_water,init_lognormal=init_lognormal,
                          lognorm_standard_deviation=lognorm_standard_deviation,
-                         store_point_timeseries=store_point_timeseries,met_type='arbitrary')
+                         store_point_timeseries=store_point_timeseries,met_type='arbitrary',**kwargs)
 
 def setup_case_apcemm(f_apcemm: str, **kwargs):
     # Generates a simulator based on APCEMM input data

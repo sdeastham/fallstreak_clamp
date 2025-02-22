@@ -377,7 +377,14 @@ import matplotlib.path
 class aerosol_tri(aerosol):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
-        #aerosol.__init__(self,*args,**kwargs)
+        self.clear()
+    
+    def advect(self,*args,**kwargs):
+        super().advect(*args,**kwargs)
+        self.clear()
+    
+    def settle(self,*args,**kwargs):
+        super().settle(*args,**kwargs)
         self.clear()
     
     def clear(self):
@@ -525,182 +532,8 @@ class aerosol_tri(aerosol):
             distance = np.sqrt((dx*dx) + (dy*dy))
         
         self.n_spawned += n_new
-        
-class aerosol_nn_split(aerosol_tri):
-    def __init__(self,*args,max_separation=0,share_limit=None,**kwargs):
-        # max_separation is the maximum distance two points can be apart
-        # before void filling will be activated. Void filling adds new
-        # superparticles at the centers of grid cells which do not contain
-        # any but which are located within the convex hull
-        self.max_separation = max_separation
-        self.share_limit = share_limit
-        self.fill_voids = max_separation is not None and (not np.isinf(max_separation))
-        self.merge_groups = share_limit is not None and (not np.isinf(share_limit))
-        super().__init__(*args,**kwargs)
     
-    def grow(self,met,dt):
-        # If no clusters, nothing to do!
-        if self.n_clusters == 0:
-            return
-        
-        if self.merge_groups:
-            self.merge_clusters(met)
-        
-        if self.fill_voids and self.n_clusters > 2:
-            self.insert_new_points(met)
-        
-        # Continue to standard growth
-        super().grow(met,dt)
-    
-    def merge_clusters(self,met):
-        clusters_per_cell, cluster_parents = self.clusters_per_cell(grid)
-        merge_targets = cluster_parents[clusters_per_cell > self.share_limit]
-        raise ValueError('Cluster merging not yet implemented')
-    
-    def insert_new_points(self,met):
-        # Figure out how many clusters there are per cell
-        grid = met.grid
-        
-        # Regenerate this even if it was calculated before - it has changed!
-        clusters_per_cell, cluster_parents = self.clusters_per_cell(grid)
-        
-        # Assign all grid cells to at least one cluster
-        #self.assign_grid(grid) # Regenerate grid mapping
-        grid_x, grid_y = np.meshgrid(grid.x_mid,grid.y_mid) # shape of grid_x is [ny,nx]
-            
-        # Parent cells of the existing grid cells
-        x_idx = self.x_idx(met.grid)
-        y_idx = self.y_idx(met.grid)
-        idx_1d = (y_idx * met.grid.nx) + x_idx
-            
-        # Identify cells which are within the convex hull but do not contain clusters
-        in_contrail = self.in_contrail(grid_x,grid_y)
-        needs_assignment = np.logical_and(clusters_per_cell == 0,in_contrail)
-        n_extra = np.sum(needs_assignment)
-            
-        # Skip remaining logic if there are no candidatess
-        if n_extra == 0:
-            return
-            
-        # Provide 1D views on the grid (.flat would provide an iterator)
-        grid_x_flat = grid_x.ravel()
-        grid_y_flat = grid_y.ravel()
-            
-        idx_1d_extra = np.flatnonzero(needs_assignment)
-        xy_extra = np.c_[grid_x[needs_assignment],grid_y[needs_assignment]]
-        nn_distances, nn_cluster_idx = self.tree.query(xy_extra)
-            
-        # Filter by nn_distances < self.max_separation
-        # Randomly permute the remaining points
-        # Add sequentially, keeping the x and y positions
-        # For each new point check whether min(dx^2 + dy^2) < max_sep^2
-        # (faster than taking the square root and result is the same)
-        if self.max_separation > 0:
-            # Filter out points already too close to existing clusters
-            valid = nn_distances > self.max_separation
-            n_valid = np.sum(valid)
-            
-            if n_valid == 0:
-                return
-                
-            # Permute the proposed new points
-            new_order = self.rng.permutation(n_valid)
-            idx_1d_extra = idx_1d_extra[valid][new_order]
-            nn_distances = nn_distances[valid][new_order]
-            nn_cluster_idx = nn_cluster_idx[valid][new_order]
-                
-            # Which of the proposed points will we keep?
-            keep_list = np.full((n_valid),False)
-                
-            # We will need to keep a list of all locations so far inserted
-            x_inserted = np.zeros(n_valid) + np.nan
-            y_inserted = np.zeros(n_valid) + np.nan
-                
-            x_candidates = xy_extra[:,0][valid][new_order]
-            y_candidates = xy_extra[:,1][valid][new_order]
-                
-            # Always insert the first point
-            keep_list[0] = True
-            x_inserted[0] = x_candidates[0]
-            y_inserted[0] = y_candidates[0]
-            n_new = 1
-            max_2 = self.max_separation*self.max_separation
-            for i_new in range(1,n_valid):
-                test_x = x_candidates[i_new]
-                test_y = y_candidates[i_new]
-                dx = test_x - x_inserted[:n_new]
-                dy = test_y - y_inserted[:n_new]
-                    
-                # Test if the point is within the max separation
-                # distance of any newly inserted_ point
-                if np.min(dy*dy + dx*dx) < max_2:
-                    continue
-                        
-                keep_list[i_new] = True
-                x_inserted[n_new] = test_x
-                y_inserted[n_new] = test_y
-                n_new += 1
-            
-            # Filter the index lists
-            nn_cluster_idx = nn_cluster_idx[keep_list]
-            idx_1d_extra = idx_1d_extra[keep_list]
-            #print(f'Inserting {n_new:d} points of {n_valid:d} valid and {n_extra:d} total candidates')
-        else:
-            # Insert everything (likely to be expensive!)
-            n_new = n_extra
-            
-        areas_1d = grid.area.flat
-        n_clusters_new = self.n_clusters + n_new
-        assert n_clusters_new <= self.n_clusters_max, 'Exceeded maximum cluster count'
-        crystals_per_cluster_new = np.zeros(n_clusters_new)
-        radius_new = np.zeros(n_clusters_new)
-        x_new = np.zeros(n_clusters_new)
-        y_new = np.zeros(n_clusters_new)
-        cluster_ids_new = np.zeros(n_clusters_new)
-            
-        # Copy in old values
-        x_new[:self.n_clusters] = self.x
-        y_new[:self.n_clusters] = self.y
-        crystals_per_cluster_new[:self.n_clusters] = self.crystals_per_cluster
-        radius_new[:self.n_clusters] = self.radius
-        cluster_ids_new[:self.n_clusters] = self.cluster_ids
-            
-        # Assign new cluster IDs
-        cluster_ids_new[self.n_clusters:] = np.arange(self.n_spawned,self.n_spawned + n_new).astype(int)
-            
-        i_max = self.n_clusters
-        for i_cluster in range(self.n_clusters):
-            children = nn_cluster_idx == i_cluster
-            n_children = np.sum(children)
-            if n_children == 0:
-                continue
-            idx_children = idx_1d_extra[children]
-            source_area = areas_1d[idx_1d[i_cluster]]
-            child_areas = areas_1d[idx_children]
-            new_area = np.sum(child_areas) + source_area
-            total_crystals = crystals_per_cluster_new[i_cluster]
-            num_dens = total_crystals/new_area
-            crystals_per_cluster_new[i_cluster] = num_dens * source_area
-            i_children = range(i_max,i_max+n_children)
-            crystals_per_cluster_new[i_children] = num_dens * child_areas
-            x_new[i_children] = grid_x_flat[idx_children]
-            y_new[i_children] = grid_y_flat[idx_children]
-            radius_new[i_children] = radius_new[i_cluster]
-            i_max += n_children
-            
-        # Overwrite the old values
-        self.n_clusters = n_clusters_new
-        self.cluster_ids = cluster_ids_new.astype(int)
-        self.x = x_new
-        self.y = y_new
-        self.radius = radius_new
-        self.crystals_per_cluster = crystals_per_cluster_new
-        self.n_spawned += n_new
-        
 class aerosol_nn_catchment(aerosol_tri):
-    def __init__(self,*args,**kwargs):
-        super().__init__(*args,**kwargs)
-        
     # Run growth on all clusters simultaneously
     def grow(self,met,dt):
         import scipy.integrate as sci_int
@@ -715,11 +548,14 @@ class aerosol_nn_catchment(aerosol_tri):
         grid_x, grid_y = np.meshgrid(grid.x_mid,grid.y_mid) # shape of grid_x is [ny,nx]
         
         # Identify cells which are within the convex hull but do not contain clusters
-        needs_assignment = np.logical_and(clusters_per_cell == 0,np.logical_not(np.isnan(self.grid_mapping)))
+        needs_assignment = np.logical_and(clusters_per_cell == 0,np.logical_not(self.in_contrail(grid_x,grid_y)))
         n_extra = np.sum(needs_assignment)
         idx_1d_extra = np.flatnonzero(needs_assignment)
         xy_extra = np.c_[grid_x[needs_assignment],grid_y[needs_assignment]]
         nn_distances, nn_cluster_idx = self.tree.query(xy_extra)
+        
+        # We will now make "super-cells". These are the sets of grid cells which are
+        # deemed to be interacting with a cluster-
         
         # Map the clusters to the grid boxes
         x_idx = self.x_idx(met.grid)
@@ -845,6 +681,183 @@ class aerosol_nn_catchment(aerosol_tri):
 
         # Get rid of any particles which have hit a radius of zero
         self.cull_evaporated()
+
+class aerosol_nn_split(aerosol_tri):
+    def __init__(self,*args,max_separation=0,share_limit=None,yx_scaling=1,**kwargs):
+        # max_separation is the maximum distance two points can be apart
+        # before void filling will be activated. Void filling adds new
+        # superparticles at the centers of grid cells which do not contain
+        # any but which are located within the convex hull
+        self.max_separation = max_separation
+        self.share_limit = share_limit
+        self.fill_voids = max_separation is not None and (not np.isinf(max_separation))
+        self.merge_groups = share_limit is not None and (not np.isinf(share_limit))
+        # yx_scaling dictates how much more we care about y separation than x separation
+        # if yx_scaling is 1, then we weight them equally. However, if (say) yx_scaling
+        # is 2, then a separation of 20 m vertically is treated as equivalent to a 
+        # separation of 40 m horizontally. A good value might be 10; this could help in
+        # filling gaps vertically.
+        self.yx_scaling = yx_scaling
+        super().__init__(*args,**kwargs)
+    
+    def grow(self,met,dt):
+        # If no clusters, nothing to do!
+        if self.n_clusters == 0:
+            return
         
+        if self.merge_groups:
+            self.merge_clusters(met)
+        
+        if self.fill_voids and self.n_clusters > 2:
+            self.insert_new_points(met)
+        
+        # Continue to standard growth
+        super().grow(met,dt)
     
+    def merge_clusters(self,met):
+        # Low priority; clusters rarely share cells after the first
+        # hour or so
+        clusters_per_cell, cluster_parents = self.clusters_per_cell(grid)
+        merge_targets = cluster_parents[clusters_per_cell > self.share_limit]
+        raise ValueError('Cluster merging not yet implemented')
     
+    def insert_new_points(self,met):
+        # Figure out how many clusters there are per cell
+        grid = met.grid
+        
+        # Regenerate this even if it was calculated before - it has changed!
+        clusters_per_cell, cluster_parents = self.clusters_per_cell(grid)
+        
+        # Assign all grid cells to at least one cluster
+        #self.assign_grid(grid) # Regenerate grid mapping
+        grid_x, grid_y = np.meshgrid(grid.x_mid,grid.y_mid) # shape of grid_x is [ny,nx]
+            
+        # Parent cells of the existing grid cells
+        x_idx = self.x_idx(met.grid)
+        y_idx = self.y_idx(met.grid)
+        idx_1d = (y_idx * met.grid.nx) + x_idx
+            
+        # Identify cells which are within the convex hull but do not contain clusters
+        in_contrail = self.in_contrail(grid_x,grid_y)
+        needs_assignment = np.logical_and(clusters_per_cell == 0,in_contrail)
+        n_extra = np.sum(needs_assignment)
+            
+        # Skip remaining logic if there are no candidatess
+        if n_extra == 0:
+            return
+            
+        # Provide 1D views on the grid (.flat would provide an iterator)
+        grid_x_flat = grid_x.ravel()
+        grid_y_flat = grid_y.ravel()
+        
+        yx_scaling = self.yx_scaling
+        idx_1d_extra = np.flatnonzero(needs_assignment)
+        xy_extra = np.c_[grid_x[needs_assignment],grid_y[needs_assignment]*yx_scaling]
+        nn_distances, nn_cluster_idx = self.tree.query(xy_extra)
+            
+        # Filter by nn_distances < self.max_separation
+        # Randomly permute the remaining points
+        # Add sequentially, keeping the x and y positions
+        # For each new point check whether min(dx^2 + dy^2) < max_sep^2
+        # (faster than taking the square root and result is the same)
+        if self.max_separation > 0:
+            # Filter out points already too close to existing clusters
+            valid = nn_distances > self.max_separation
+            n_valid = np.sum(valid)
+            
+            if n_valid == 0:
+                return
+                
+            # Permute the proposed new points
+            new_order = self.rng.permutation(n_valid)
+            idx_1d_extra = idx_1d_extra[valid][new_order]
+            nn_distances = nn_distances[valid][new_order]
+            nn_cluster_idx = nn_cluster_idx[valid][new_order]
+                
+            # Which of the proposed points will we keep?
+            keep_list = np.full((n_valid),False)
+                
+            # We will need to keep a list of all locations so far inserted
+            x_inserted = np.zeros(n_valid) + np.nan
+            y_inserted = np.zeros(n_valid) + np.nan
+                
+            x_candidates = xy_extra[:,0][valid][new_order]
+            y_candidates = xy_extra[:,1][valid][new_order]
+                
+            # Always insert the first point
+            keep_list[0] = True
+            x_inserted[0] = x_candidates[0]
+            y_inserted[0] = y_candidates[0]
+            n_new = 1
+            max_2 = self.max_separation*self.max_separation
+            for i_new in range(1,n_valid):
+                test_x = x_candidates[i_new]
+                test_y = y_candidates[i_new]
+                dx = test_x - x_inserted[:n_new]
+                dy = (test_y - y_inserted[:n_new])*yx_scaling
+                    
+                # Test if the point is within the max separation
+                # distance of any newly inserted_ point
+                if np.min(dy*dy + dx*dx) < max_2:
+                    continue
+                        
+                keep_list[i_new] = True
+                x_inserted[n_new] = test_x
+                y_inserted[n_new] = test_y
+                n_new += 1
+            
+            # Filter the index lists
+            nn_cluster_idx = nn_cluster_idx[keep_list]
+            idx_1d_extra = idx_1d_extra[keep_list]
+            #print(f'Inserting {n_new:d} points of {n_valid:d} valid and {n_extra:d} total candidates')
+        else:
+            # Insert everything (likely to be expensive!)
+            n_new = n_extra
+            
+        areas_1d = grid.area.flat
+        n_clusters_new = self.n_clusters + n_new
+        assert n_clusters_new <= self.n_clusters_max, 'Exceeded maximum cluster count'
+        crystals_per_cluster_new = np.zeros(n_clusters_new)
+        radius_new = np.zeros(n_clusters_new)
+        x_new = np.zeros(n_clusters_new)
+        y_new = np.zeros(n_clusters_new)
+        cluster_ids_new = np.zeros(n_clusters_new)
+            
+        # Copy in old values
+        x_new[:self.n_clusters] = self.x
+        y_new[:self.n_clusters] = self.y
+        crystals_per_cluster_new[:self.n_clusters] = self.crystals_per_cluster
+        radius_new[:self.n_clusters] = self.radius
+        cluster_ids_new[:self.n_clusters] = self.cluster_ids
+            
+        # Assign new cluster IDs
+        cluster_ids_new[self.n_clusters:] = np.arange(self.n_spawned,self.n_spawned + n_new).astype(int)
+            
+        i_max = self.n_clusters
+        for i_cluster in range(self.n_clusters):
+            children = nn_cluster_idx == i_cluster
+            n_children = np.sum(children)
+            if n_children == 0:
+                continue
+            idx_children = idx_1d_extra[children]
+            source_area = areas_1d[idx_1d[i_cluster]]
+            child_areas = areas_1d[idx_children]
+            new_area = np.sum(child_areas) + source_area
+            total_crystals = crystals_per_cluster_new[i_cluster]
+            num_dens = total_crystals/new_area
+            crystals_per_cluster_new[i_cluster] = num_dens * source_area
+            i_children = range(i_max,i_max+n_children)
+            crystals_per_cluster_new[i_children] = num_dens * child_areas
+            x_new[i_children] = grid_x_flat[idx_children]
+            y_new[i_children] = grid_y_flat[idx_children]
+            radius_new[i_children] = radius_new[i_cluster]
+            i_max += n_children
+            
+        # Overwrite the old values
+        self.n_clusters = n_clusters_new
+        self.cluster_ids = cluster_ids_new.astype(int)
+        self.x = x_new
+        self.y = y_new
+        self.radius = radius_new
+        self.crystals_per_cluster = crystals_per_cluster_new
+        self.n_spawned += n_new
