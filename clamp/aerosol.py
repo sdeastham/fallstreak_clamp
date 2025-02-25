@@ -543,6 +543,7 @@ class aerosol_nn_split(aerosol_tri):
         self.share_limit = share_limit
         self.fill_voids = max_separation is not None and (not np.isinf(max_separation))
         self.merge_groups = share_limit is not None and (not np.isinf(share_limit))
+        self.max_create_rate = np.inf # Maximum number of new superparticles per second
         # yx_scaling dictates how much more we care about y separation than x separation
         # if yx_scaling is 1, then we weight them equally. However, if (say) yx_scaling
         # is 2, then a separation of 20 m vertically is treated as equivalent to a 
@@ -560,7 +561,7 @@ class aerosol_nn_split(aerosol_tri):
             self.merge_clusters(met)
         
         if self.fill_voids and self.n_clusters > 2:
-            self.insert_new_points(met)
+            self.insert_new_points(met,max_new=self.max_create_rate*dt)
         
         # Continue to standard growth
         super().grow(met,dt)
@@ -572,7 +573,7 @@ class aerosol_nn_split(aerosol_tri):
         merge_targets = cluster_parents[clusters_per_cell > self.share_limit]
         raise ValueError('Cluster merging not yet implemented')
     
-    def insert_new_points(self,met):
+    def insert_new_points(self,met,max_new=np.inf):
         # Figure out how many clusters there are per cell
         grid = met.grid
         
@@ -664,7 +665,13 @@ class aerosol_nn_split(aerosol_tri):
         else:
             # Insert everything (likely to be expensive!)
             n_new = n_extra
-            
+        
+        # Limit creation rate if necessary
+        if n_new > max_new:
+            n_new = int(max_new)
+            nn_cluster_idx = nn_cluster_idx[:n_new]
+            idx_1d_extra = idx_1d_extra[:n_new]
+        
         areas_1d = grid.area.flat
         n_clusters_new = self.n_clusters + n_new
         assert n_clusters_new <= self.n_clusters_max, 'Exceeded maximum cluster count'
