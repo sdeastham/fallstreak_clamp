@@ -16,7 +16,7 @@ from clamp.contrail_properties import contrail_init
 class simulator_obj:
     def __init__(self,grid_opts,met_opts,aerosol_opts,rng_seed=None,dt_default: float=60.0,
                  share_initial_water=True,init_lognormal: bool=True,lognorm_standard_deviation: float=1.5,
-                 store_point_timeseries: bool=False, met_type: str='layer', nx_max: int=0):
+                 store_point_timeseries: bool=False, met_type: str='layer', nx_max: int=400):
         if met_type == 'layer':
             from clamp.met import met_obj
         elif met_type == 'arbitrary':
@@ -138,6 +138,7 @@ class simulator_obj:
         with tqdm(total=n_hours*3600,disable=not verbose) as pbar:
             while self.t < 3600 * n_hours:
                 t_prev = self.t
+                self.met.update_time(self.t)
                 self.advance(extension_factor=extension_factor)
                 t = self.t
                 if t >= next_store:
@@ -328,7 +329,7 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
     aerosol_opts = dict(n_crystals=n_crystals,plume_width=plume_width,plume_depth=plume_depth,
                         n_clusters=n_clusters,diffusion_limited=diffusion_limited,
                         use_predictor_corrector_for_growth=use_predictor_corrector_for_growth,
-                        r_init=r_init_modified,y_boundary=y_range[0])
+                        r_init=r_init_modified,y_boundary=y_range[0],max_separation=dx)
     return simulator_obj(grid_opts,met_opts,aerosol_opts,rng_seed=rng_seed,dt_default=time_step,
                          share_initial_water=share_initial_water,init_lognormal=init_lognormal,
                          lognorm_standard_deviation=lognorm_standard_deviation,
@@ -373,7 +374,7 @@ def setup_case_arbitrary(  p_flight=200.0,dx=100,dy=10,rng_seed=None,
     aerosol_opts = dict(n_crystals=n_crystals,plume_width=plume_width,plume_depth=plume_depth,
                         n_clusters=n_clusters,diffusion_limited=diffusion_limited,
                         use_predictor_corrector_for_growth=use_predictor_corrector_for_growth,
-                        r_init=r_init_modified,y_boundary=y_range[0])
+                        r_init=r_init_modified,y_boundary=y_range[0],max_separation=dx)
     return simulator_obj(grid_opts,met_opts,aerosol_opts,rng_seed=rng_seed,dt_default=time_step,
                          share_initial_water=share_initial_water,init_lognormal=init_lognormal,
                          lognorm_standard_deviation=lognorm_standard_deviation,

@@ -5,6 +5,7 @@ import atm_physics
 from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
 from clamp.grid import grid_obj
 import atmos_isa_mini as isa # International Standard Atmosphere
+from datetime import datetime, timedelta
 
 __hydro_const = (R_universal/molar_mass_air)/g0
 def hydrostatic_delta_z(lapse,T,p_ref,p_targ):
@@ -21,7 +22,7 @@ def hydrostatic_delta_z(lapse,T,p_ref,p_targ):
 
 class met_obj:
     # Assume we are being given a vertical profile, with quantities defined at a series of pressures
-    def __init__(self,grid: grid_obj,p_emit,p_met,T_met,rhi_met,shear_met = None,wind_met = None,updraft_cm_s=0.0):
+    def __init__(self,grid: grid_obj,p_emit,p_met,T_met,rhi_met,shear_met = None,wind_met = None,updraft_cm_s=0.0, t_init: datetime=None):
         
         # Allocate an altitude to each met data point
         self.p_met = p_met # hPa
@@ -75,6 +76,14 @@ class met_obj:
                                          (1,self.grid.nx))
         self.h2o_molec_density_background = self.h2o_molec_density.copy()
         self.reset_rhi()
+        
+        if t_init is None:
+            t_init = datetime(2019,1,1,0,0,0)
+        self.t_init = t_init
+        self.t_current = t_init
+        
+    def update_time(self,dt: float):
+        self.t_current += timedelta(seconds=dt_seconds)
     
     def regenerate_profiles(self):
         # Recalculate the vertical profiles for a new y-grid
@@ -408,52 +417,3 @@ class met_obj:
                 self.h2o_molec_density[i_y,:] = new_h2o.copy()
         # Force recomputation of RHi on next request
         self.reset_rhi()
-
-class file_met_obj(met_obj):
-    import xarray as xr
-    def __init__(self, grid: grid_obj, p_ref: float, f_netcdf: str):
-        self.load_netcdf(f_netcdf)
-        self.p_ref = p_ref # hPa
-        self.grid = grid
-        self.set_pressures() # creates self.p_edge in hPa
-        self.set_temperatures()
-        self.set_densities() # creates air mass and number densities per grid cell in kg/m3 and molec/cm3 respectively
-        p_mid_Pa = self.p_mid * 1.0e2
-        self.grid.y_mid = self.pressures_to_altitudes(self.p_mid * 100.0)
-        
-        # Get the water vapor saturation pressure in each grid cell
-        self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
-        # Very crude approach to p_h2o
-        p_h2o_Pa = self.p_sat_ice * np.where(self.grid.y_mid>(-1.0*layer_depth),
-                                             layer_rhi/100.0,subsat_rhi/100.0)
-        # Store a copy of the vertical profile so that we can expand the grid
-        # without recalculating everything
-        self.h2o_1D = self.air_molec_density*p_h2o_Pa/p_mid_Pa
-        # 2D FIELD
-        self.h2o_molec_density = np.tile(self.h2o_1D[:,None],
-                                         (1,self.grid.nx))
-        self.h2o_molec_density_background = self.h2o_molec_density.copy()
-        self.reset_rhi()
-    
-    def load_netcdf(self,f_netcdf: str, apcemm_format: bool=True):
-        self.nc = xr.open_netcdf(f_netcdf)
-        nc = self.nc
-        t_vec = nc['time'].values
-        pressure = nc['pressure'].values
-        rhi = nc['relative_humidity_ice'].values
-        temperature = nc['temperature'].values
-        if apcemm_format:
-            self.t_file = (t_vec - t[0]) * 3600.0 # seconds since start
-            self.pressure_file = pressure * 100.0 # hPa -> Pa
-            # APCEMM-format files are [altitude x time]
-            # Change to [time x altitude]
-            self.rhi_file = rhi.transpose() * 0.01 # percentage -> fraction
-            self.temperature_file = temperature.transpose() # K
-            self.shear = nc['shear'].values.transpose() # m/s/m
-        else:
-            self.t_file = (t_vec - t[0])/np.timedelta64(1,'s')
-            self.pressure_file = pressure # Pa
-            self.rhi_file = rhi # Fraction
-            self.temperature_file = temperature # K
-            self.shear = nc['shear'].values # m/s/m
-        # Derive altitudes

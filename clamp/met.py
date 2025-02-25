@@ -4,10 +4,11 @@ import scipy.sparse
 import atm_physics
 from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
 from clamp.grid import grid_obj
+from datetime import datetime, timedelta
 
 class met_obj:
     # MET ASSUMPTION: Constant lapse rate, constant shear, RHi profile...
-    def __init__(self,grid: grid_obj,T_ref,lapse,layer_depth,layer_rhi,subsat_rhi,p_ref,shear,updraft_cm_s=0.0):
+    def __init__(self,grid: grid_obj,T_ref,lapse,layer_depth,layer_rhi,subsat_rhi,p_ref,shear,updraft_cm_s=0.0,t_init: datetime=None):
         # Fixed layer assumption
         self.T_ref = T_ref # K
         self.lapse = lapse # K/km, positive = up (i.e. this should be negative in most cases)
@@ -32,6 +33,15 @@ class met_obj:
         self.omega = self.updraft_to_omega(updraft_cm_s)
         self.reset_rhi()
         
+        # Don't care about the time
+        if t_init is None:
+            t_init = datetime(2019,1,1,0,0,0)
+        self.t_init = t_init
+        self.t_current = t_init
+    
+    def update_time(self,dt_seconds: float):
+        self.t_current += timedelta(seconds=dt_seconds)
+    
     def regenerate_profiles(self):
         # Recalculate the vertical profiles for a new y-grid
         # Assume that at this point y-edge is set
