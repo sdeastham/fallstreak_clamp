@@ -173,8 +173,8 @@ class simulator_obj:
         # Pad the array
         h2o_old = np.zeros((grid.ny,nx_new*n_reduce_x))
         h2o_old[:,:nx_old] = self.met.h2o_molec_density.copy()
-        for ix in range(nx_old,nx_new):
-            h2o_old[:,ix] = self.met.h2o_1d[:,-1]
+        for ix in range(nx_old,nx_new*n_reduce_x):
+            h2o_old[:,ix] = self.met.h2o_1D[:]
         # Take the average of every n_reduce_x columns
         h2o_new = np.mean(h2o_old.reshape(grid.ny,nx_new,n_reduce_x),axis=-1)
         
