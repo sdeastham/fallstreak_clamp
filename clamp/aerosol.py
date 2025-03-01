@@ -536,7 +536,111 @@ class aerosol_tri(aerosol):
         
         self.n_spawned += n_new
 
-class aerosol_nn_split(aerosol_tri):
+class aerosol_air_share(aerosol_tri):
+    # This version of the class allows for air to be shared between clusters
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs)
+        self.assignment_approach = 0
+        
+    def grow(self,met,dt):
+        self.assign_cells(met.grid,approach=self.assignment_approach)
+        super().grow(met,dt)
+    
+    def assign_cells(self,grid,approach: int=0,**kwargs):
+        # Each assignment method must return two lists-of-lists and a list. 
+        # Each element i in the two lists of lists should correspond to:
+        # 1) A list of the cell indices (1D) assigned to cluster i; and
+        # 2) A list of the cluster indices assigned to cell i.
+        # They should therefore have lengths of [N clusters] and [N cells]
+        # respectively. Finally, the third list should simply be the
+        # 1D indices of ALL grid cells which are participating.
+        if approach == 0:
+            # Assign all cells in the convex hull
+            return self.assign_within_hull(grid,**kwargs)
+        elif approach == 1:
+            return self.assign_with_radius(grid,**kwargs)
+        else:
+            raise ValueError(f'Assignment approach {approach} not recognized.')
+    
+    def assign_within_hull(self,grid):
+        # For the convex hull described by the 
+        # Figure out how many clusters there are per cell
+        clusters_per_cell, cluster_parents = self.clusters_per_cell(grid)
+        
+        # Assign all grid cells to at least one cluster
+        
+        grid_x, grid_y = np.meshgrid(grid.x_mid,grid.y_mid) # shape of grid_x is [ny,nx]
+            
+        # Parent cells of the existing clusters
+        x_idx = self.x_idx(grid)
+        y_idx = self.y_idx(grid)
+        idx_1d = (y_idx * grid.nx) + x_idx
+        
+        idx_1d_unique = np.unique(idx_1d)
+            
+        # Identify cells which are within the convex hull but do not contain clusters
+        in_contrail = self.in_contrail(grid_x,grid_y)
+        needs_assignment = np.logical_and(clusters_per_cell == 0,in_contrail)
+        n_extra = np.sum(needs_assignment)
+        
+        # Case A
+        return
+    
+        # Case B
+        #if n_extra == 0:
+        if True:
+            cell_participants = list(idx_1d_unique)
+            cells_per_cluster = [[x] for x in idx_1d]
+            n_participants = len(cell_participants)
+            clusters_per_cell = [[] for i in range(n_participants)]
+            for i_cluster in range(self.n_clusters):
+                idx_1d_parent = cluster_parents[i_cluster]
+                sub_idx = np.nonzero(idx_1d_parent == cell_participants)[0][0]
+                clusters_per_cell[sub_idx].append(i_cluster)
+            return cells_per_cluster, clusters_per_cell, cell_participants
+        
+        # Case C
+        # Faster?
+        if True:
+            cell_participants = list(idx_1d_unique)
+            cells_per_cluster = [[x] for x in idx_1d]
+            n_participants = len(cell_participants)
+            clusters_per_cell = [[] for i in range(n_cells)]
+            for i_cluster in range(self.n_clusters):
+                idx_1d_parent = cluster_parents[i_cluster]
+                clusters_per_cell[idx_1d_parent].append(i_cluster)
+            return cells_per_cluster, clusters_per_cell[idx_1d_unique], cell_participants
+            
+        # Provide 1D views on the grid (.flat would provide an iterator)
+        grid_x_flat = grid_x.ravel()
+        grid_y_flat = grid_y.ravel()
+        
+        # Use yx_scaling to figure out how assignment is performed (large yx_scaling means
+        # that you look horizontally more than vertically)
+        yx_scaling = self.yx_scaling
+        idx_1d_extra = np.flatnonzero(needs_assignment)
+        xy_extra = np.c_[grid_x[needs_assignment],grid_y[needs_assignment]*yx_scaling]
+        nn_distances, nn_cluster_idx = self.tree.query(xy_extra)
+        
+        # First list to be returned: cell indices assigned to each cluster
+        cells_per_cluster = [[] for i in range(self.n_clusters)]
+        # Exhaustive list of cells which are participating
+        cell_participants = list(idx_1d_unique) + list(idx_1d_extra)
+        n_participants = len(cell_participants)
+        clusters_per_cell = [[] for i in range(n_participants)]
+        for i_cluster in range(self.n_clusters):
+            # "donor" cells are those assigned
+            # to this cluster but not the direct parents
+            donors = nn_cluster_idx == i_cluster
+            idx_donors = list(idx_1d_extra[donors])
+            cells_per_cluster[i_cluster] = [idx_1d[i_cluster]] + idx_donors
+            n_donors = np.sum(donors)
+            for donor_cell_idx in cells_per_cluster[i_cluster]:
+                sub_idx = np.nonzero(donor_cell_idx == cell_participants)[0][0]
+                clusters_per_cell[sub_idx].append(i_cluster)
+        return cells_per_cluster, clusters_per_cell, cell_participants
+        
+class aerosol_nn_split(aerosol_air_share):
     def __init__(self,*args,max_separation=0,share_limit=None,yx_scaling=1,**kwargs):
         # max_separation is the maximum distance two points can be apart
         # before void filling will be activated. Void filling adds new
