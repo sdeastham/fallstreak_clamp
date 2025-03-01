@@ -3,6 +3,8 @@ import os
 import atm_physics
 from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
 
+R_water = R_universal / molar_mass_water
+
 # Explicitly simulate crystal clusters
 class aerosol:
     def __init__(self,n_crystals=int(1e9),plume_width=60,plume_depth=500,n_clusters=1e3,r_init=1.0e-9,
@@ -254,7 +256,6 @@ class aerosol:
     
     @staticmethod
     def calc_growth_rate_prefactors(p,T,e_sat,kelvin_effect,alpha=0.5):
-        R_water = R_universal / molar_mass_water
         #capacitance = radius
         T_C = T-273.15
         # Thermal conductivity of air, W/m/K
@@ -304,7 +305,6 @@ class aerosol:
         # rhi:   relative humidity as fraction
         # e_sat: saturation pressure in hPa
         # Total kg of ice taken up by each particle
-        R_water = R_universal / molar_mass_water
         capacitance = radius
         T_C = T-273.15
         # Thermal conductivity of air, W/m/K
@@ -536,6 +536,7 @@ class aerosol_tri(aerosol):
         
         self.n_spawned += n_new
 
+import scipy.integrate as sci_int
 class aerosol_air_share(aerosol_tri):
     # This version of the class allows for air to be shared between clusters
     def __init__(self,*args,**kwargs):
@@ -543,8 +544,102 @@ class aerosol_air_share(aerosol_tri):
         self.assignment_approach = 0
         
     def grow(self,met,dt):
-        self.assign_cells(met.grid,approach=self.assignment_approach)
-        super().grow(met,dt)
+        if self.n_clusters <= 0:
+            return
+        
+        cluster_mass = self.cluster_mass # kg per cluster
+        grid = met.grid
+        cell_assignments, idx_1d_unique = self.assign_cells(grid,approach=self.assignment_approach)
+        
+        n_cells = idx_1d_unique.size
+        n_vars = n_cells + self.n_clusters
+        
+        # y is expressed in kg of water to facilitate the conservation equation
+        y = np.zeros(n_vars)
+        y[:n_cells] = met.h2o_mass.flat[idx_1d_unique]
+        y[n_cells:] = cluster_mass
+        
+        # Extract the met values in each grid cell (NOT at each particle)
+        y_idx = idx_1d_unique // grid.nx
+        x_idx = idx_1d_unique - (grid.nx * y_idx)
+        y_cells = grid.y_mid[y_idx]
+        p_cells = met.p_mid_2D.ravel()[idx_1d_unique] # hPa
+        T_cells = met.temperature_sample(y_cells) # K
+        e_sat_cells = 0.01 * met.p_sat_ice[y_idx] # Only varies with altitude; is in Pa, not hPa so convert
+        rhi_cells = met.relative_humidity_ice.flat[idx_1d_unique] # Fraction
+        
+        # Convert kg/cell to molec/cm3
+        kg_to_molec_dens = avogadro / (1.0e6 * molar_mass_water * met.grid.area.ravel()[idx_1d_unique]) #(self.h2o_molec_density * 1e6 * self.grid.area / avogadro) * molar_mass_water
+        kg_to_p_h2o_Pa = (kg_to_molec_dens / met.air_molec_density_2D.ravel()[idx_1d_unique])
+        kg_to_rhi_per_Pa = kg_to_p_h2o_Pa / e_sat_cells
+        
+        # This matrix, when multiplied by a vector of the rate of INCREASE of aerosol ice mass,
+        # should provide a vector of the rate of change of water vapour mass in each grid cell
+        #aero_to_cells = np.zeros((n_cells,self.n_clusters))
+        #for i_cell in range(n_cells):
+        #    aero_to_cells[i_cell,:] = -1.0 * (idx_1d == idx_1d_unique[i_cell])
+        
+        # Calculate the unchanged prefactors which can be reused for every re-evaluation
+        growth_prefactor, a_k = self.calc_growth_rate_prefactors(p_cells,T_cells,e_sat_cells,self.kelvin_effect,alpha=0.5) # f_j, Mx1
+        
+        area_1d = grid.area.ravel()[idx_1d_unique]    
+        
+        # Constant factors
+        # N = number of clusters
+        # M = number of participating cells
+        capacitance = self.radius # Ci, Nx1
+        cluster_area = np.matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
+        zeta_factor = (T_cells/(area_1d*e_sat_cells*100.0)) * R_water # gives RHi when multipled by mass per unit length -> zeta_j, Mx1
+        alpha_factor = np.power(3.0 / (4.0 * np.pi * 997.0),1.0/3.0) * self.crystals_per_cluster / cluster_area # Does not change with each iteration
+        beta_factor = area_1d * growth_prefactor # Does not change with each iteration
+        B_factor = np.matmul(cell_assignments,beta_factor)
+        beta_zeta = beta_factor * zeta_factor
+        
+        def rhs(t,y):
+            crystal_mass = y[n_cells:]/self.crystals_per_cluster
+            cell_mass = y[:n_cells]
+            crystal_mass_cbrt = np.cbrt(cell_mass)
+            
+            bmz = beta_zeta * cell_mass
+            dmdt_crystals = alpha_factor * crystal_mass_cbrt * (np.matmal(cell_assignments,bmz) - B_factor)
+            dmdt_cells = beta_factor * (1.0 - cell_mass * zeta_factor) * np.matmul(cell_assignments.transpose(),
+                                                                                  alpha_factor*crystal_mass_cbrt)
+            dmdt_aerosol = dmdt_crystals * self.crystals_per_cluster
+            dmdt = np.concatenate([dmdt_aerosol,dmdt_cells])
+            
+            return dmdt
+        
+        solution = sci_int.solve_ivp(rhs,[0,dt],y,method='RK45')
+        y_updated = solution['y'][:,-1]
+        
+        new_cell_mass = y_updated[:n_cells]
+        new_cluster_mass = y_updated[n_cells:]
+        
+        # Prevent cells going negative
+        is_negative = new_cluster_mass < 0
+        for i_cluster in range(self.n_clusters):
+            if not is_negative[i_cluster]:
+                continue
+            new_cell_mass[idx_1d_inverse[i_cluster]] -= new_cluster_mass[i_cluster]
+        new_cluster_mass[is_negative] = 0.0
+
+        # Change kg to instead be molec/cm3
+        # kg -> mol -> mol/m3 -> molec/m3 -> molec/cm3
+        cell_h2o = new_cell_mass * avogadro * 1.0e-6 / (molar_mass_water * met.grid.area.flat[idx_1d_unique])
+        
+        # We only really track the radius - mass is just calculated based on radius so
+        # don't need to update that
+        self.radius = np.cbrt((new_cluster_mass/self.crystals_per_cluster)/self._mass_factor)
+        
+        # Make sure that the water uptake is propagated back to the met field!
+        # Change from kg -> mol -> molec -> molec/m3 -> molec/cm3 (NB: always unit depth)
+        met.h2o_molec_density.flat[idx_1d_unique] = cell_h2o
+        
+        # Force recomputation of RHi on next request
+        met.reset_rhi()
+
+        # Get rid of any particles which have hit a radius of zero
+        self.cull_evaporated()
     
     def assign_cells(self,grid,approach: int=0,**kwargs):
         # Each assignment method must return two arrays:
