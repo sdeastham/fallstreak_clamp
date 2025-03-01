@@ -284,6 +284,9 @@ class aerosol:
     
     @staticmethod
     def calc_growth_rate_mini(radius,rhi,growth_prefactor,a_k,kelvin_effect):
+        # Calculate the rate of change of mass for a single particle, given
+        # a) particle-specific data (radius)
+        # b) cell-specific data (rhi, growth_prefactor, a_k)
         capacitance = np.abs(radius)
         supersaturation = rhi - 1.0
         if kelvin_effect:
