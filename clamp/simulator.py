@@ -97,7 +97,7 @@ class simulator_obj:
             if self.adaptive_grid:
                 self.adapt_grid()
                 if self.aerosol.fill_voids:
-                    self.aerosol.max_separation = self.met.grid.dx
+                    self.aerosol.max_separation = max(self.aerosol.max_separation,self.met.grid.dx)
             #TODO: Turbulent dispersion
         self.t += dt
     
