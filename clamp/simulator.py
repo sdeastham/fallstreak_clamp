@@ -61,18 +61,24 @@ class simulator_obj:
             dy = np.min(self.met.grid.dy_vec)
             n_subcycles = 0
             while dt_sum < dt and self.aerosol.n_clusters > 0:
+                dt_rem = dt - dt_sum
+                # Safety valve - avoid tiny steps (also paranoid about
+                # some kind of floating point nonsense here)
+                if dt_rem < 1.0e-9:
+                    break
+                
+                # Make sure that the aerosols do not transit a full
+                # vertical grid layer
                 self.aerosol.v = self.aerosol.calc_fall_speed(self.met)
                 if subcycle:
                     max_v = np.max(self.aerosol.v)
-                    dt_sub = min(dt - dt_sum,dy/max_v)
+                    dt_sub = min(dt_rem,dy/max_v)
                 else:
                     dt_sub = dt
-                # Safety valve - avoid tiny steps (also paranoid about
-                # some kind of floating point nonsense here)
-                if dt_sub < 1.0e-9:
-                    break
+                
                 self.aerosol.settle(self.met,dt_sub,recompute_v=False)
                 self.check_grid(extension_factor=extension_factor)
+                
                 # Force recomputation of triangulation
                 self.aerosol.clear()
                 self.aerosol.grow(self.met,dt_sub)

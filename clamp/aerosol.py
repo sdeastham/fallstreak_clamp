@@ -401,9 +401,6 @@ class aerosol_tri(aerosol):
     @property
     def points(self):
         if self._points is None:
-            #xy = np.zeros((self.n_clusters,2))
-            #xy[:,0] = self.x
-            #xy[:,1] = self.y
             self._points = np.c_[self.x,self.y] #xy
         return self._points
     
@@ -415,12 +412,16 @@ class aerosol_tri(aerosol):
     
     @property
     def hull(self):
+        if self.n_clusters < 3:
+            return None
         if self._hull is None:
             self._hull = scipy.spatial.ConvexHull(self.points,incremental=False)
         return self._hull
     
     @property
     def tri(self):
+        if self.n_clusters < 3:
+            return None
         if self._tri is None:
             self._tri = scipy.spatial.Delaunay(self.points)
         return self._tri
@@ -483,6 +484,8 @@ class aerosol_tri(aerosol):
     def in_contrail(self,x,y):
         # Find out which of a set of points lies within the convex
         # hull of the contrail
+        if self.n_clusters < 3:
+            return np.full(x.shape,False)
         hull = self.hull
         xy_hull = self.points[hull.vertices,:]
         hullpath = matplotlib.path.Path(xy_hull)
@@ -567,11 +570,21 @@ class aerosol_air_share(aerosol_tri):
         T_cells = met.temperature_sample(y_cells) # K
         e_sat_cells = 0.01 * met.p_sat_ice[y_idx] # Only varies with altitude; is in Pa, not hPa so convert
         rhi_cells = met.relative_humidity_ice.flat[idx_1d_unique] # Fraction
+        #print('y')
+        #print(y_cells)
+        #print('T')
+        #print(T_cells)
+        #print('RHi')
+        #print(rhi_cells)
+        #print('e_sat')
+        #print(e_sat_cells)
+        #print('p')
+        #print(p_cells)
         
         # Convert kg/cell to molec/cm3
-        kg_to_molec_dens = avogadro / (1.0e6 * molar_mass_water * met.grid.area.ravel()[idx_1d_unique]) #(self.h2o_molec_density * 1e6 * self.grid.area / avogadro) * molar_mass_water
-        kg_to_p_h2o_Pa = (kg_to_molec_dens / met.air_molec_density_2D.ravel()[idx_1d_unique])
-        kg_to_rhi_per_Pa = kg_to_p_h2o_Pa / e_sat_cells
+        #kg_to_molec_dens = avogadro / (1.0e6 * molar_mass_water * met.grid.area.ravel()[idx_1d_unique]) #(self.h2o_molec_density * 1e6 * self.grid.area / avogadro) * molar_mass_water
+        #kg_to_p_h2o_Pa = (kg_to_molec_dens / met.air_molec_density_2D.ravel()[idx_1d_unique])
+        #kg_to_rhi_per_Pa = kg_to_p_h2o_Pa / e_sat_cells
         
         # This matrix, when multiplied by a vector of the rate of INCREASE of aerosol ice mass,
         # should provide a vector of the rate of change of water vapour mass in each grid cell
@@ -587,7 +600,7 @@ class aerosol_air_share(aerosol_tri):
         # Constant factors
         # N = number of clusters
         # M = number of participating cells
-        capacitance = self.radius # Ci, Nx1
+        #capacitance = self.radius # Ci, Nx1
         cluster_area = np.matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
         zeta_factor = (T_cells/(area_1d*e_sat_cells*100.0)) * R_water # gives RHi when multipled by mass per unit length -> zeta_j, Mx1
         alpha_factor = np.power(3.0 / (4.0 * np.pi * 997.0),1.0/3.0) * self.crystals_per_cluster / cluster_area # Does not change with each iteration
@@ -596,18 +609,85 @@ class aerosol_air_share(aerosol_tri):
         beta_zeta = beta_factor * zeta_factor
         
         def rhs(t,y):
-            crystal_mass = y[n_cells:]/self.crystals_per_cluster
-            cell_mass = y[:n_cells]
-            crystal_mass_cbrt = np.cbrt(cell_mass)
+            crystal_mass = y[n_cells:]/self.crystals_per_cluster # kg per crystal
+            cell_mass = y[:n_cells] # kg per cell
+            crystal_mass_cbrt = np.cbrt(crystal_mass)
             
             bmz = beta_zeta * cell_mass
-            dmdt_crystals = alpha_factor * crystal_mass_cbrt * (np.matmal(cell_assignments,bmz) - B_factor)
+            dmdt_aerosol = alpha_factor * crystal_mass_cbrt * (np.matmul(cell_assignments,bmz) - B_factor)
             dmdt_cells = beta_factor * (1.0 - cell_mass * zeta_factor) * np.matmul(cell_assignments.transpose(),
                                                                                   alpha_factor*crystal_mass_cbrt)
-            dmdt_aerosol = dmdt_crystals * self.crystals_per_cluster
-            dmdt = np.concatenate([dmdt_aerosol,dmdt_cells])
+            dmdt = np.concatenate([dmdt_cells,dmdt_aerosol])
             
             return dmdt
+        
+        # BEGIN DEBUG
+        if False:
+            import matplotlib.pyplot as plt
+            f,ax = plt.subplots()
+            ax.matshow(cell_assignments)
+
+            f, ax = plt.subplots()
+            ax.plot(np.sum(cell_assignments,axis=1))
+
+
+            f, ax = plt.subplots()
+            ax.plot(np.sum(cell_assignments,axis=0))
+
+            n = 1
+            dt_temp = 1
+            i_temp = 0
+            stored_solution = np.zeros((n+1,y.size))
+            stored_solution[i_temp,:] = y.copy()
+            for i_temp in range(n):
+                dmdt = rhs(0,y)
+                y += dmdt*dt_temp
+                stored_solution[i_temp+1,:] = y.copy()
+                i_temp += 1
+
+            f, ax_arr = plt.subplots(2)
+            ax = ax_arr[0]
+            ax.set_title('Cells')
+            ax = ax_arr[1]
+            ax.set_title('Clusters')
+
+            for i_temp in range(n+1):
+                y = stored_solution[i_temp,:]
+                ax_arr[0].plot(y[:n_cells],linestyle='none',marker='.')
+                ax_arr[1].plot(y[n_cells:],linestyle='none',marker='.')
+
+            for ax in ax_arr.ravel():
+                ax.set_ylabel('Mass, kg')
+                ax.set_xlabel('Index')
+
+            n = 1
+            dt_temp = 1
+            i_temp = 0
+            stored_solution = np.zeros((n+1,y.size))
+            stored_solution[i_temp,:] = y.copy()
+            for i_temp in range(n):
+                dmdt = rhs(0,y)
+                y += dmdt*dt_temp
+                stored_solution[i_temp+1,:] = y.copy()
+                i_temp += 1
+
+            for ax in ax_arr.ravel():
+                ax.set_ylabel('Mass, kg')
+                ax.set_xlabel('Index')
+
+            f, ax_arr = plt.subplots(2)
+            ax = ax_arr[0]
+            ax.set_title('Cells')
+            ax = ax_arr[1]
+            ax.set_title('Clusters')
+
+            ax = ax_arr[1]
+            cmax = np.max(np.abs(dmdt[n_cells:]))
+            im = ax.scatter(self.x,self.y,c=dmdt[n_cells:],vmin=-cmax,vmax=cmax,cmap='RdBu_r')
+            plt.colorbar(im,ax=ax)
+
+            raise ValueError('Debug')
+        # END DEBUG
         
         solution = sci_int.solve_ivp(rhs,[0,dt],y,method='RK45')
         y_updated = solution['y'][:,-1]
@@ -620,12 +700,13 @@ class aerosol_air_share(aerosol_tri):
         for i_cluster in range(self.n_clusters):
             if not is_negative[i_cluster]:
                 continue
-            new_cell_mass[idx_1d_inverse[i_cluster]] -= new_cluster_mass[i_cluster]
+            sharing = cell_assignments[i_cluster,:] * area_1d / cluster_area[i_cluster] # Fraction of cluster in each cell
+            new_cell_mass -= new_cluster_mass[i_cluster] * sharing
         new_cluster_mass[is_negative] = 0.0
 
         # Change kg to instead be molec/cm3
         # kg -> mol -> mol/m3 -> molec/m3 -> molec/cm3
-        cell_h2o = new_cell_mass * avogadro * 1.0e-6 / (molar_mass_water * met.grid.area.flat[idx_1d_unique])
+        cell_h2o = new_cell_mass * avogadro * 1.0e-6 / (molar_mass_water * met.grid.area.ravel()[idx_1d_unique])
         
         # We only really track the radius - mass is just calculated based on radius so
         # don't need to update that
@@ -633,7 +714,7 @@ class aerosol_air_share(aerosol_tri):
         
         # Make sure that the water uptake is propagated back to the met field!
         # Change from kg -> mol -> molec -> molec/m3 -> molec/cm3 (NB: always unit depth)
-        met.h2o_molec_density.flat[idx_1d_unique] = cell_h2o
+        met.h2o_molec_density.ravel()[idx_1d_unique] = cell_h2o
         
         # Force recomputation of RHi on next request
         met.reset_rhi()
@@ -720,7 +801,7 @@ class aerosol_air_share(aerosol_tri):
         
         # Can stop here if we don't have any others to assign
         if n_extra == 0:
-            return cluster_array
+            return cluster_array, idx_1d_unique
         
         # idx_1d_extra and idx_1d_unique are both sorted
         i_unique = 0
