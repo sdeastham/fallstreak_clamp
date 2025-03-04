@@ -557,11 +557,6 @@ class aerosol_air_share(aerosol_tri):
         n_cells = idx_1d_unique.size
         n_vars = n_cells + self.n_clusters
         
-        # y is expressed in kg of water to facilitate the conservation equation
-        y = np.zeros(n_vars)
-        y[:n_cells] = met.h2o_mass.flat[idx_1d_unique]
-        y[n_cells:] = cluster_mass
-        
         # Extract the met values in each grid cell (NOT at each particle)
         y_idx = idx_1d_unique // grid.nx
         x_idx = idx_1d_unique - (grid.nx * y_idx)
@@ -570,27 +565,6 @@ class aerosol_air_share(aerosol_tri):
         T_cells = met.temperature_sample(y_cells) # K
         e_sat_cells = 0.01 * met.p_sat_ice[y_idx] # Only varies with altitude; is in Pa, not hPa so convert
         rhi_cells = met.relative_humidity_ice.flat[idx_1d_unique] # Fraction
-        #print('y')
-        #print(y_cells)
-        #print('T')
-        #print(T_cells)
-        #print('RHi')
-        #print(rhi_cells)
-        #print('e_sat')
-        #print(e_sat_cells)
-        #print('p')
-        #print(p_cells)
-        
-        # Convert kg/cell to molec/cm3
-        #kg_to_molec_dens = avogadro / (1.0e6 * molar_mass_water * met.grid.area.ravel()[idx_1d_unique]) #(self.h2o_molec_density * 1e6 * self.grid.area / avogadro) * molar_mass_water
-        #kg_to_p_h2o_Pa = (kg_to_molec_dens / met.air_molec_density_2D.ravel()[idx_1d_unique])
-        #kg_to_rhi_per_Pa = kg_to_p_h2o_Pa / e_sat_cells
-        
-        # This matrix, when multiplied by a vector of the rate of INCREASE of aerosol ice mass,
-        # should provide a vector of the rate of change of water vapour mass in each grid cell
-        #aero_to_cells = np.zeros((n_cells,self.n_clusters))
-        #for i_cell in range(n_cells):
-        #    aero_to_cells[i_cell,:] = -1.0 * (idx_1d == idx_1d_unique[i_cell])
         
         # Calculate the unchanged prefactors which can be reused for every re-evaluation
         growth_prefactor, a_k = self.calc_growth_rate_prefactors(p_cells,T_cells,e_sat_cells,self.kelvin_effect,alpha=0.5) # f_j, Mx1
@@ -608,6 +582,11 @@ class aerosol_air_share(aerosol_tri):
         B_factor = np.matmul(cell_assignments,beta_factor)
         beta_zeta = beta_factor * zeta_factor
         
+        # y is expressed in kg of water to facilitate the conservation equation
+        y = np.zeros(n_vars)
+        y[:n_cells] = met.h2o_mass.flat[idx_1d_unique]
+        y[n_cells:] = cluster_mass
+        
         def rhs(t,y):
             crystal_mass = y[n_cells:]/self.crystals_per_cluster # kg per crystal
             cell_mass = y[:n_cells] # kg per cell
@@ -618,76 +597,7 @@ class aerosol_air_share(aerosol_tri):
             dmdt_cells = beta_factor * (1.0 - cell_mass * zeta_factor) * np.matmul(cell_assignments.transpose(),
                                                                                   alpha_factor*crystal_mass_cbrt)
             dmdt = np.concatenate([dmdt_cells,dmdt_aerosol])
-            
             return dmdt
-        
-        # BEGIN DEBUG
-        if False:
-            import matplotlib.pyplot as plt
-            f,ax = plt.subplots()
-            ax.matshow(cell_assignments)
-
-            f, ax = plt.subplots()
-            ax.plot(np.sum(cell_assignments,axis=1))
-
-
-            f, ax = plt.subplots()
-            ax.plot(np.sum(cell_assignments,axis=0))
-
-            n = 1
-            dt_temp = 1
-            i_temp = 0
-            stored_solution = np.zeros((n+1,y.size))
-            stored_solution[i_temp,:] = y.copy()
-            for i_temp in range(n):
-                dmdt = rhs(0,y)
-                y += dmdt*dt_temp
-                stored_solution[i_temp+1,:] = y.copy()
-                i_temp += 1
-
-            f, ax_arr = plt.subplots(2)
-            ax = ax_arr[0]
-            ax.set_title('Cells')
-            ax = ax_arr[1]
-            ax.set_title('Clusters')
-
-            for i_temp in range(n+1):
-                y = stored_solution[i_temp,:]
-                ax_arr[0].plot(y[:n_cells],linestyle='none',marker='.')
-                ax_arr[1].plot(y[n_cells:],linestyle='none',marker='.')
-
-            for ax in ax_arr.ravel():
-                ax.set_ylabel('Mass, kg')
-                ax.set_xlabel('Index')
-
-            n = 1
-            dt_temp = 1
-            i_temp = 0
-            stored_solution = np.zeros((n+1,y.size))
-            stored_solution[i_temp,:] = y.copy()
-            for i_temp in range(n):
-                dmdt = rhs(0,y)
-                y += dmdt*dt_temp
-                stored_solution[i_temp+1,:] = y.copy()
-                i_temp += 1
-
-            for ax in ax_arr.ravel():
-                ax.set_ylabel('Mass, kg')
-                ax.set_xlabel('Index')
-
-            f, ax_arr = plt.subplots(2)
-            ax = ax_arr[0]
-            ax.set_title('Cells')
-            ax = ax_arr[1]
-            ax.set_title('Clusters')
-
-            ax = ax_arr[1]
-            cmax = np.max(np.abs(dmdt[n_cells:]))
-            im = ax.scatter(self.x,self.y,c=dmdt[n_cells:],vmin=-cmax,vmax=cmax,cmap='RdBu_r')
-            plt.colorbar(im,ax=ax)
-
-            raise ValueError('Debug')
-        # END DEBUG
         
         solution = sci_int.solve_ivp(rhs,[0,dt],y,method='RK45')
         y_updated = solution['y'][:,-1]
@@ -901,7 +811,7 @@ class aerosol_nn_split(aerosol_air_share):
             
             if n_valid == 0:
                 return
-                
+            
             # Permute the proposed new points
             new_order = self.rng.permutation(n_valid)
             idx_1d_extra = idx_1d_extra[valid][new_order]
