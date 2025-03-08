@@ -24,6 +24,7 @@ class aerosol:
         # Constants
         self.density = 997.0 # kg/m3
         self._mass_factor = self.density * np.pi * 4.0 / 3.0
+        self._mass_factor_cbrt = np.cbrt(self._mass_factor)
         
         # Create an RNG if one is not suppled
         if rng is None or isinstance(rng,int):
@@ -270,15 +271,20 @@ class aerosol:
         #supersaturation = rhi - 1.0
         
         # For Kelvin effect calculations
-        # Defined in http://www.atmos-chem-phys.net/20/3209/2020/
-        T_critical = 647.096 # K
-        mu = 1.256 # universal critical exponent
-        B = 0.2358 # N/m
-        b = -0.625 # unitless
-        rho_ice = 997.0 # kg/m3
-        tau = 1.0 - (T/T_critical)
-        surface_tension = B*np.power(tau,mu)*(1.0 + b*tau)
-        a_k = 2.0 * surface_tension / (rho_ice * R_water * T)
+        # Don't waste cycles on this calculation if not necessary
+        if kelvin_effect:
+            # Defined in http://www.atmos-chem-phys.net/20/3209/2020/
+            T_critical = 647.096 # K
+            mu = 1.256 # universal critical exponent
+            B = 0.2358 # N/m
+            b = -0.625 # unitless
+            rho_ice = 997.0 # kg/m3
+            tau = 1.0 - (T/T_critical)
+            surface_tension = B*np.power(tau,mu)*(1.0 + b*tau)
+            a_k = 2.0 * surface_tension / (rho_ice * R_water * T)
+        else:
+            a_k = np.zeros(p.shape)
+        # a_k is a critical radius, and used to adjust the effective supersaturation:
         #kelvin_term = np.where(radius > 1.0e-15,1.0 - np.exp(a_k/radius),0.0)
         #supersaturation = supersaturation + kelvin_term
         return alpha * 4.0 * np.pi / (fki + fdi), a_k
@@ -542,11 +548,13 @@ class aerosol_tri(aerosol):
 import scipy.integrate as sci_int
 class aerosol_air_share(aerosol_tri):
     # This version of the class allows for air to be shared between clusters
-    def __init__(self,*args,**kwargs):
+    def __init__(self,*args,ode_solver='RK23',ode_atol=None,ode_rtol=None,**kwargs):
         super().__init__(*args,**kwargs)
         self.assignment_approach = 0
-        self.ode_solver = 'RK45'
+        self.ode_solver = ode_solver # Recommend either RK23 or RK45
         self.ode_modifiers = []
+        self.ode_atol = ode_atol
+        self.ode_rtol = ode_rtol
         
     def grow(self,met,dt):
         if self.n_clusters <= 0:
@@ -579,7 +587,7 @@ class aerosol_air_share(aerosol_tri):
         #capacitance = self.radius # Ci, Nx1
         cluster_area = np.matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
         zeta_factor = (T_cells/(area_1d*e_sat_cells*100.0)) * R_water # gives RHi when multipled by mass per unit length -> zeta_j, Mx1
-        alpha_factor = np.power(3.0 / (4.0 * np.pi * 997.0),1.0/3.0) * self.crystals_per_cluster / cluster_area # Does not change with each iteration
+        alpha_factor = (1.0/self._mass_factor_cbrt) * np.power(self.crystals_per_cluster,2.0/3.0) / cluster_area # Does not change with each iteration
         beta_factor = area_1d * growth_prefactor # Does not change with each iteration
         B_factor = np.matmul(cell_assignments,beta_factor)
         beta_zeta = beta_factor * zeta_factor
@@ -590,28 +598,36 @@ class aerosol_air_share(aerosol_tri):
         y[n_cells:] = cluster_mass
         
         def rhs(t,y):
-            crystal_mass = y[n_cells:]/self.crystals_per_cluster # kg per crystal
+            # Calculate the rate of change of cell and cluster water mass in kg/s
+            cluster_mass = y[n_cells:] # kg per cluster
             cell_mass = y[:n_cells] # kg per cell
-            crystal_mass_cbrt = np.cbrt(crystal_mass)
+            cluster_mass_cbrt = np.cbrt(cluster_mass)
             
             bmz = beta_zeta * cell_mass
-            dmdt_aerosol = alpha_factor * crystal_mass_cbrt * (np.matmul(cell_assignments,bmz) - B_factor)
+            # Rate of change of CLUSTER mass (not crystal mass!) per second
+            dmdt_clusters = alpha_factor * cluster_mass_cbrt * (np.matmul(cell_assignments,bmz) - B_factor)
+            # Rate of change of cell water mass per second
             dmdt_cells = beta_factor * (1.0 - cell_mass * zeta_factor) * np.matmul(cell_assignments.transpose(),
-                                                                                  alpha_factor*crystal_mass_cbrt)
-            dmdt = np.concatenate([dmdt_cells,dmdt_aerosol])
+                                                                                  alpha_factor*cluster_mass_cbrt)
+            dmdt = np.concatenate([dmdt_cells,dmdt_clusters])
             return dmdt
         
         def jac(t,y):
+            # Calculate the Jacobian of the system
             jac_mat = np.zeros((n_vars,n_vars))
             
-            crystal_mass = y[n_cells:]/self.crystals_per_cluster # kg per crystal
+            cluster_mass = y[n_cells:] # kg per cluster
             cell_mass = y[:n_cells] # kg per cell
-            crystal_mass_cbrt = np.cbrt(crystal_mass)
+            cluster_mass_cbrt = np.cbrt(cluster_mass)
+            
+            # Making this a bit more interpretable...
+            # supersaturation = (cell_mass * zeta_factor) - 1.0
             
             bmz = beta_zeta * cell_mass
-            sum_alpha_x_third = np.matmul(cell_assignments.transpose(),alpha_factor*crystal_mass_cbrt)
+            sum_alpha_x_third = np.matmul(cell_assignments.transpose(),alpha_factor*cluster_mass_cbrt)
             b_1mmz = beta_factor * (1.0 - cell_mass * zeta_factor)
-            alpha_over_3xi23 = alpha_factor / (3.0 * crystal_mass_cbrt * crystal_mass_cbrt)
+            # d(mass density)/d(mass)
+            alpha_over_3xi23 = alpha_factor / (3.0 * cluster_mass_cbrt * cluster_mass_cbrt)
             
             # Calculate d(d cell mass /dt)/d(mass)
             for i_f in range(n_cells):
@@ -626,33 +642,41 @@ class aerosol_air_share(aerosol_tri):
                         jac_mat[i_row,i_col] = local_factor * alpha_over_3xi23[i_x]
             
             # Calculate d(d cluster mass /dt)/d(mass)
-            cell_prefactor = np.matmul(cell_assignments,bmz) - B_factor
+            net_water_availability = np.matmul(cell_assignments,bmz) - B_factor
             for i_g in range(self.n_clusters):
                 i_row = n_cells + i_g
                 for i_w in range(n_cells):
                     i_col = i_w
                     if cell_assignments[i_g,i_w] > 0:
-                        jac_mat[i_row,i_col] = alpha_factor[i_g] * crystal_mass_cbrt[i_g] * beta_zeta[i_w]
+                        jac_mat[i_row,i_col] = alpha_factor[i_g] * cluster_mass_cbrt[i_g] * beta_zeta[i_w]
                 
-                jac_mat[i_row,i_row] = alpha_over_3xi23[i_g] * cell_prefactor[i_g]
-            print(alpha_over_3xi23[124-90],crystal_mass_cbrt[124-90])
+                jac_mat[i_row,i_row] = alpha_over_3xi23[i_g] * net_water_availability[i_g]
             return jac_mat
             
         solver_args = {}
+        
+        # Relative and absolute tolerances for the ODE integrator
+        if self.ode_rtol is not None:
+            solver_args['rtol'] = self.ode_rtol
+        if self.ode_atol is not None:
+            solver_args['atol'] = self.ode_atol
+        
+        # For implicit solvers, we can either provide the analytical Jacobian
+        # or use a finite-difference estimate. If the Jacobian is desired, it
+        # is advised to give the sparsity matrix which provides a significant
+        # speedup.
         if self.ode_solver in ['Radau','BDF','LSODA']:
+            # In general, use of 
             # Jacobian matrix (analytical or evaluated)
             if 'jac' in self.ode_modifiers:
                 solver_args['jac'] = jac
             elif 'fixed' in self.ode_modifiers:
+                # Use a single evaluation at the start
+                # of the step
                 solver_args['jac'] = jac(0,y)
                 j = solver_args['jac']
-                print(j)
-                print(np.min(j),np.max(j),n_cells,self.n_clusters)
-                print(np.unravel_index(np.argmin(j),j.shape))
-                print(np.unravel_index(np.argmax(j),j.shape))
-                raise ValueError(1)
             
-            # Jacobian sparsity matrix
+            # Giving the sparsity
             if 'sparsity' in self.ode_modifiers:
                 js = np.zeros((n_vars,n_vars))
                 for i_f in range(n_cells):
@@ -792,7 +816,7 @@ class aerosol_air_share(aerosol_tri):
         return cluster_array, idx_1d_unique
         
 class aerosol_nn_split(aerosol_air_share):
-    def __init__(self,*args,max_separation=0,share_limit=None,yx_scaling=1,**kwargs):
+    def __init__(self,*args,max_separation: float=2000.0,share_limit=None,yx_scaling: float=5,**kwargs):
         # max_separation is the maximum distance two points can be apart
         # before void filling will be activated. Void filling adds new
         # superparticles at the centers of grid cells which do not contain
