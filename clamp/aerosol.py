@@ -1001,3 +1001,4 @@ class aerosol_nn_split(aerosol_air_share):
         self.radius = radius_new
         self.crystals_per_cluster = crystals_per_cluster_new
         self.n_spawned += n_new
+        #NB: If n_spawned > n_clusters_max, point-wise data storage will fail

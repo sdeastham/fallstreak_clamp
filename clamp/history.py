@@ -85,7 +85,13 @@ class history_data_obj:
         # Append data to the array
         i = self.i_store
         self.t[i] = t
-        self.crystals_per_cluster[i,aerosol_pop.cluster_ids] = aerosol_pop.crystals_per_cluster
+        try:
+            self.crystals_per_cluster[i,aerosol_pop.cluster_ids] = aerosol_pop.crystals_per_cluster
+        except e:
+            # Provide some additional information for a common use case
+            if np.max(aerosol_pop.cluster_ids) > self.crystals_per_cluster.shape[-1]:
+                print('Ran out of space to store individual cluster histories. Either increase n_clusters_max in the aerosol class or disable per-point timeseries storage.')
+            raise
         x = aerosol_pop.x
         y = aerosol_pop.y
         self.x[i,aerosol_pop.cluster_ids] = x
