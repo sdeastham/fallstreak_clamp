@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 class met_obj:
     # MET ASSUMPTION: Constant lapse rate, constant shear, RHi profile...
-    def __init__(self,grid: grid_obj,T_ref,lapse,layer_depth,layer_rhi,subsat_rhi,p_ref,shear,updraft_cm_s=0.0,t_init: datetime=None):
+    def __init__(self,grid: grid_obj,T_ref,lapse,layer_depth,layer_rhi,subsat_rhi,p_ref,shear,updraft_cm_s=0.0,t_init: datetime=None,horizontal_eddy_diffusivity: float=10.0):
         # Fixed layer assumption
         self.T_ref = T_ref # K
         self.lapse = lapse # K/km, positive = up (i.e. this should be negative in most cases)
@@ -19,7 +19,7 @@ class met_obj:
         self.p_ref = p_ref # hPa
         self.grid = grid
         self.shear = shear # m/s/m
-        self.eddy_diffusivity = 10.0 # m/s2
+        self.eddy_diffusivity = horizontal_eddy_diffusivity # m/s2, horizontal only
         self.regenerate_profiles()
         
         # Store a copy of the vertical profile so that we can expand the grid
@@ -212,7 +212,7 @@ class met_obj:
         if apply_diffusion:
             expanded = np.zeros(nx+2)
             beta_param = self.eddy_diffusivity * dt / (dx*dx)
-            assert beta_param < 0.5, f'Diffusion not numerically stable (K*dt/(dx*dx) = {beta:0.3f} >= 0.5). Increase dx or decrease dt.'
+            assert beta_param < 0.5, f'Diffusion not numerically stable (K*dt/(dx*dx) = {beta_param:0.3f} >= 0.5). Increase dx or decrease dt.'
         for i_y in range(self.grid.ny):
             old_h2o = self.h2o_molec_density[i_y,:]
             new_h2o = np.zeros(nx)

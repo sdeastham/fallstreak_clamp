@@ -22,7 +22,7 @@ def hydrostatic_delta_z(lapse,T,p_ref,p_targ):
 
 class met_obj:
     # Assume we are being given a vertical profile, with quantities defined at a series of pressures
-    def __init__(self,grid: grid_obj,p_emit,p_met,T_met,rhi_met,shear_met = None,wind_met = None,updraft_cm_s=0.0, t_init: datetime=None):
+    def __init__(self,grid: grid_obj,p_emit,p_met,T_met,rhi_met,shear_met = None,wind_met = None,updraft_cm_s=0.0, t_init: datetime=None, horizontal_eddy_diffusivity: float=10.0):
         
         # Allocate an altitude to each met data point
         self.p_met = p_met # hPa
@@ -64,7 +64,7 @@ class met_obj:
         self.wind_edge_met -= self.wind_sample(0)
         
         # For diffusion of water vapour only
-        self.eddy_diffusivity = 10.0 # m/s2
+        self.eddy_diffusivity = horizontal_eddy_diffusivity # m/s2
         
         # Get the water vapor saturation pressure in each grid cell
         self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
