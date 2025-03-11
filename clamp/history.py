@@ -22,8 +22,8 @@ class history_data_obj:
         
         self.vars_0d += ['t','n_total','mass','area']
         self.vars_1d_variable += ['x_edge','y_edge']
-        #self.vars_2d_variable += ['iwc_grid','rhi_grid']
-        self.vars_2d_variable += ['rhi_grid']
+        #self.vars_2d_variable += ['rhi_grid']
+        self.vars_2d_variable += ['iwc_grid','rhi_grid']
         self.store_point_timeseries = store_point_timeseries
         if self.store_point_timeseries:
             self.vars_p += ['x','y','radius','rhi']
@@ -168,13 +168,9 @@ class history_data_obj:
     def animate_iwc(self,*args,**kwargs):
         return self.animate_gridded('IWC',*args,**kwargs)
     
-    def animate_gridded(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False,x_blur=None,y_blur=None,show_hull=False):
+    def animate_gridded(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False):
         import matplotlib.pyplot as plt
         import matplotlib.animation
-        if x_blur is not None or y_blur is not None:
-            import scipy.ndimage
-        if show_hull:
-            import scipy.spatial
         if quantity.lower() == 'iwc':
             clim_min = 0
             data = self.iwc_grid
@@ -185,18 +181,7 @@ class history_data_obj:
             data = self.rhi_grid
             mult = 100.0
             label = 'RH$_i$, %'
-        if x_blur is not None:
-            # Does not change the underlying data structure
-            data_new = []
-            for unwrapped_data in data:
-                data_new.append(scipy.ndimage.gaussian_filter1d(unwrapped_data.copy(),sigma=x_blur,axis=1,order=0,mode='reflect'))
-            data = data_new
-        if y_blur is not None:
-            # Does not change the underlying data structure
-            data_new = []
-            for unwrapped_data in data:
-                data_new.append(scipy.ndimage.gaussian_filter1d(unwrapped_data.copy(),sigma=y_blur,axis=0,order=0,mode='reflect'))
-            data = data_new
+        
         im_args = {}
         if clim is None:
             clim = [clim_min,mult*max([np.max(i) for i in data])]
@@ -206,61 +191,47 @@ class history_data_obj:
             from matplotlib.colors import LogNorm
             im_args = {'norm': LogNorm(vmin=clim[0], vmax=clim[1])}
         f, ax = plt.subplots()
-        #current_data = np.zeros(self.met.grid.shape)
-        # Fill with a default value for columns which aren't yet initialized
-        default_column = data[0][:,0] * mult
-        nx = self.x_edge[-1].size - 1
-        current_data = np.tile(default_column[:,None],(1,nx))
-        xe = self.x_edge[-1]
-        dx = xe[1]-xe[0]
-        ye = self.y_edge[-1]
-        im = ax.pcolormesh(xe,ye,current_data,**im_args)
+        
+        im = ax.pcolormesh(self.x_edge[0],self.y_edge[0],mult*data[0],**im_args)
+        
+        # Colors
         cb = plt.colorbar(im,ax=ax,orientation='vertical')
         cb.set_label(label)
         im.set_clim(clim)
-        if xlim is not None:
-            ax.set_xlim(xlim)
-        if ylim is not None:
-            ax.set_ylim(ylim)
+        if xlim is None:
+            xlim = [min([np.min(x) for x in self.x_edge]),max([np.max(x) for x in self.x_edge])]
+        if ylim is None:
+            ylim = [min([np.min(x) for x in self.y_edge]),max([np.max(x) for x in self.y_edge])]
+        ax.set_xlim(xlim)
+        ax.set_ylim(ylim)
         if cmap is not None:
             im.set_cmap(cmap)
-        n_hull_failures = 0
+            
+        # Make sure the background is zeros
+        ax.set_facecolor(plt.colormaps[cmap](0))
+        
+        im_container = [im]
+        
         def animate(i):
-            unwrapped_data = data[i]
-            i_first = int((self.x_edge[i][0] - xe[0])/dx)
-            n = unwrapped_data.shape[1]
-            current_data[:,i_first:(i_first+n)] = mult*unwrapped_data
-            im.set_array(current_data.ravel())
+            # Can no longer use im.set_array, as the dimensions change continuously
+            im_container.pop()
+            im = ax.pcolormesh(self.x_edge[i],self.y_edge[i],mult*data[i],**im_args)
+            if cmap is not None:
+                im.set_cmap(cmap)
+            im.set_clim(clim)
+            im_container.append(im)
+            
             t = self.t[i]
             n_hours = np.floor(t/3600.0)
             n_min = np.floor((t - (n_hours*3600.0))/60.0)
             ax.set_title(f'Time: {n_hours:2.0f}h{n_min:2.0f}m')
-            if show_hull:
-                for line in ax.get_lines():
-                    line.remove()
-                y_idx, x_idx = np.nonzero(unwrapped_data)
-                x = self.x_mid[i][x_idx]
-                y = self.y_mid[i][y_idx]
-                n_points = len(y)
-                if n_points > 2:
-                    points = np.zeros((n_points,2))
-                    points[:,0] = np.asarray(x)
-                    points[:,1] = np.asarray(y)
-                    try:
-                        hull = scipy.spatial.ConvexHull(points)
-                        for simplex in hull.simplices:
-                            ax.plot(x[simplex],y[simplex],'--k')
-                    except:
-                        n_hull_failures += 1
+            
         ani = matplotlib.animation.FuncAnimation(f,animate,frames=len(data))
         # Write the following two lines to then actually show the animation
         # from IPython.display import HTML
         # HTML(ani.to_jshtml())
         plt.close(f)
-        if n_hull_failures > 0:
-            print(f'Failed to generate a convex hull {n_hull_failures:d} of {len(data):d} frames')
-            if (n_hull_failures/len(data) > 0.1):
-                print('WARNING: Failure rate is anomalously high')
+        
         return ani
     
     def animate_meshed(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False):

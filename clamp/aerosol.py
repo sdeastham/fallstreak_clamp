@@ -555,7 +555,27 @@ class aerosol_air_share(aerosol_tri):
         self.ode_modifiers = []
         self.ode_atol = ode_atol
         self.ode_rtol = ode_rtol
-        
+        # To avoid recomputation...
+        self.__iwc_grid = None
+    
+    def clear(self,*args,**kwargs):
+        super().clear(*args,**kwargs)
+        self.__iwc_grid = None
+    
+    # This version maps crystals evenly
+    def map_to_iwc(self,grid):
+        # Returns ice water content, gridded, in kg/m3
+        if self.__iwc_grid is None:
+            # Update the ice water content grid
+            self.__iwc_grid = np.zeros((grid.shape))
+            # No assignment if we're down to 2 clusters (no hull!)
+            if self.n_clusters >= 3:
+                cell_assignments, idx_1d_unique = self.assign_cells(grid,approach=self.assignment_approach)
+                area_1d = grid.area.ravel()[idx_1d_unique]
+                cluster_area = np.matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
+                self.__iwc_grid.ravel()[idx_1d_unique] = np.matmul(cell_assignments.transpose(),self.cluster_mass/cluster_area)
+        return self.__iwc_grid
+    
     def grow(self,met,dt):
         if self.n_clusters <= 0:
             return
@@ -706,7 +726,7 @@ class aerosol_air_share(aerosol_tri):
 
         # Change kg to instead be molec/cm3
         # kg -> mol -> mol/m3 -> molec/m3 -> molec/cm3
-        cell_h2o = new_cell_mass * avogadro * 1.0e-6 / (molar_mass_water * met.grid.area.ravel()[idx_1d_unique])
+        cell_h2o = new_cell_mass * avogadro * 1.0e-6 / (molar_mass_water * area_1d)#met.grid.area.ravel()[idx_1d_unique])
         
         # We only really track the radius - mass is just calculated based on radius so
         # don't need to update that
