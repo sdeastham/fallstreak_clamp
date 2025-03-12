@@ -23,7 +23,7 @@ class history_data_obj:
         self.vars_0d += ['t','n_total','mass','area']
         self.vars_1d_variable += ['x_edge','y_edge']
         #self.vars_2d_variable += ['rhi_grid']
-        self.vars_2d_variable += ['iwc_grid','rhi_grid']
+        self.vars_2d_variable += ['iwc_grid','rhi_grid','assignments']
         self.store_point_timeseries = store_point_timeseries
         if self.store_point_timeseries:
             self.vars_p += ['x','y','radius','rhi']
@@ -39,6 +39,7 @@ class history_data_obj:
             
         self.store_iwc = 'iwc_grid' in self.vars_2d_variable
         self.store_rhi = 'rhi_grid' in self.vars_2d_variable
+        self.store_assignments = 'assignments' in self.vars_2d_variable
     
     # Define a special property which only returns
     # time (t) up to the latest stored value
@@ -72,6 +73,8 @@ class history_data_obj:
             self.iwc_grid.append(aerosol_pop.map_to_iwc(grid))
         if self.store_rhi:
             self.rhi_grid.append(met.relative_humidity_ice.copy())
+        if self.store_assignments:
+            self.assignments.append(aerosol_pop.assignments(grid))
             
         # Point-size variables
         if self.store_point_timeseries:

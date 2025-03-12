@@ -126,7 +126,7 @@ sequence_seed = 43254302908151842433819113585306302423
 # which needs to be set in the aerosol class and NOT a
 # setup option for the simulator.
 master_options = {'AERO.max_separation': [2000,1000,np.inf],
-                  'AERO.fill_voids': [True, False],
+                  'AERO.fill_voids': [False, True],
                   'nx_max': [300,200,100,400,800],
                   'time_step': [300,150,60],
                   'AERO.yx_scaling': [5,4,3,2,1],

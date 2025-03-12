@@ -548,9 +548,9 @@ class aerosol_tri(aerosol):
 import scipy.integrate as sci_int
 class aerosol_air_share(aerosol_tri):
     # This version of the class allows for air to be shared between clusters
-    def __init__(self,*args,ode_solver='RK23',ode_atol=None,ode_rtol=None,**kwargs):
+    def __init__(self,*args,ode_solver='RK23',ode_atol=None,ode_rtol=None,assignment_approach: int=2,**kwargs):
         super().__init__(*args,**kwargs)
-        self.assignment_approach = 0
+        self.assignment_approach = assignment_approach # Exclusive assignment, nearest-neighbour
         self.ode_solver = ode_solver # Recommend either RK23 or RK45
         self.ode_modifiers = []
         self.ode_atol = ode_atol
@@ -575,6 +575,15 @@ class aerosol_air_share(aerosol_tri):
                 cluster_area = np.matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
                 self.__iwc_grid.ravel()[idx_1d_unique] = np.matmul(cell_assignments.transpose(),self.cluster_mass/cluster_area)
         return self.__iwc_grid
+    
+    def assignments(self,grid):
+        ca = np.zeros(grid.shape)
+        if self.n_clusters >= 3:
+            # Use exclusive assignment to get the "weighted-mean" cluster ID
+            cell_assignments, idx_1d_unique = self.assign_cells(grid,approach=2)
+            ca.ravel()[idx_1d_unique] = np.matmul(cell_assignments.transpose(),self.cluster_ids)
+            #ca.ravel()[idx_1d_unique] = np.matmul(cell_assignments.transpose(),np.ones(self.cluster_ids.size))
+        return ca
     
     def grow(self,met,dt):
         if self.n_clusters <= 0:
@@ -634,6 +643,7 @@ class aerosol_air_share(aerosol_tri):
         
         def jac(t,y):
             # Calculate the Jacobian of the system
+            # This calculation assumes that cell_assignments is only 1 or 0!
             jac_mat = np.zeros((n_vars,n_vars))
             
             cluster_mass = y[n_cells:] # kg per cluster
@@ -669,7 +679,6 @@ class aerosol_air_share(aerosol_tri):
                     i_col = i_w
                     if cell_assignments[i_g,i_w] > 0:
                         jac_mat[i_row,i_col] = alpha_factor[i_g] * cluster_mass_cbrt[i_g] * beta_zeta[i_w]
-                
                 jac_mat[i_row,i_row] = alpha_over_3xi23[i_g] * net_water_availability[i_g]
             return jac_mat
             
@@ -742,7 +751,7 @@ class aerosol_air_share(aerosol_tri):
         # Get rid of any particles which have hit a radius of zero
         self.cull_evaporated()
     
-    def assign_cells(self,grid,approach: int=0,**kwargs):
+    def assign_cells(self,grid,approach: int=2,**kwargs):
         # Each assignment method must return two arrays:
         # 1) An array of [N clusters x M unique cells], where a
         #    1 in location [i,j] indicates that cluster i is
@@ -752,13 +761,29 @@ class aerosol_air_share(aerosol_tri):
         #    array output.
         if approach == 0:
             # Assign all cells in the convex hull
-            return self.assign_within_hull(grid,**kwargs)
+            return self.assign_within_hull(grid,exclusive=False,**kwargs)
         elif approach == 1:
             return self.assign_with_radius(grid,**kwargs)
+        elif approach == 2:
+            # All space is assigned exclusively
+            return self.assign_within_hull(grid,exclusive=True,**kwargs)
+        elif approach == 3:
+            return self.assign_triangulated(grid,**kwargs)
         else:
             raise ValueError(f'Assignment approach {approach} not recognized.')
     
-    def assign_within_hull(self,grid):
+    def assign_triangulated(self,grid):
+        # 1. If there are less than 3 clusters, delete them and declare victory
+        # 2. Assuming there are at least 3, develop the Delaunay triangulation
+        #    using the yx_scaling to accentuate vertical distances
+        # 3. Figure out the fraction of each met grid cell lying within each
+        #    triangle. This will be expensive!
+        # 4. Each cluster will be assigned to _all_ the triangles it is touching.
+        #    This means that every triangle will share its water across exactly 3
+        #    clusters. However, a single grid cell could share across thousands.
+        raise ValueError('Triangulated assignment not yet implemented')
+    
+    def assign_within_hull(self,grid,exclusive=True):
         # For the convex hull described by the 
         # Figure out how many clusters there are per cell
         clusters_per_cell, cluster_parents = self.clusters_per_cell(grid)
@@ -818,6 +843,13 @@ class aerosol_air_share(aerosol_tri):
                 curr_idx = idx_1d_unique[i_unique]
             #i_unique = int(np.random.randint(n_participants))
             cluster_array[i_cluster,i_unique] = 1.0
+        
+        if exclusive:
+            # Cells with more than one cluster share that air exclusively
+            for i_unique in range(n_participants):
+                n_clusters_local = np.sum(cluster_array[:,i_unique])
+                if n_clusters_local > 0:
+                    cluster_array[:,i_unique] /= n_clusters_local
         
         # Can stop here if we don't have any others to assign
         if n_extra == 0:
