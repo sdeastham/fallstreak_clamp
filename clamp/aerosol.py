@@ -396,6 +396,7 @@ class aerosol_tri(aerosol):
     def clear(self):
         self._tri = None
         self._points = None
+        self._points_scaled = None
         self._hull = None
         self._tree = None
         self.grid_mapping = None
@@ -408,9 +409,15 @@ class aerosol_tri(aerosol):
         return self._points
     
     @property
+    def points_scaled(self):
+        if self._points_scaled is None:
+            self._points_scaled = np.c_[self.x,self.y*self.yx_scaling]
+        return self._points_scaled
+    
+    @property
     def tree(self):
         if self._tree is None:
-            self._tree = scipy.spatial.KDTree(self.points)
+            self._tree = scipy.spatial.KDTree(self.points_scaled)
         return self._tree
     
     @property
