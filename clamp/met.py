@@ -14,8 +14,8 @@ class met_obj:
         self.lapse = lapse # K/km, positive = up (i.e. this should be negative in most cases)
         self.lapse_m = lapse * 1.0e-3 # K/m
         self.layer_depth = layer_depth # m
-        self.layer_rhi = layer_rhi # %
-        self.subsat_rhi = subsat_rhi # %
+        self.layer_rhi = layer_rhi # fraction
+        self.subsat_rhi = subsat_rhi # fraction
         self.p_ref = p_ref # hPa
         self.grid = grid
         self.shear = shear # m/s/m
@@ -57,7 +57,7 @@ class met_obj:
     def h2o_1D_initial(self):
         # Uses the initial layer definition to calculate water vapor as a function of altitude, no matter
         # how much the previously-simulated contrail has moved
-        rhi_profile = np.where(self.grid.y_mid>(-1.0*self.layer_depth),self.layer_rhi/100.0,self.subsat_rhi/100.0)
+        rhi_profile = np.where(self.grid.y_mid>(-1.0*self.layer_depth),self.layer_rhi,self.subsat_rhi)
         p_h2o_Pa = self.p_sat_ice * rhi_profile
         return self.air_molec_density*p_h2o_Pa/(self.p_mid * 100.0)
     
@@ -76,9 +76,6 @@ class met_obj:
         self.set_temperatures()
         self.set_densities()
         self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
-        #p_h2o_Pa = self.p_sat_ice * np.where(self.grid.y_mid>(-1.0*self.layer_depth),
-        #                                     self.layer_rhi/100.0,self.subsat_rhi/100.0)
-        #self.h2o_1D = self.air_molec_density*p_h2o_Pa/(self.p_mid * 100.0)
         self.h2o_1D = self.h2o_1D * (self.air_molec_density / old_molec_density[:,0])
         self.h2o_molec_density_background = np.tile(self.h2o_1D[:,None],(1,self.grid.nx))
         # VMR should be conserved
