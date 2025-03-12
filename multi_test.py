@@ -142,7 +142,7 @@ def run_option_set(set_name,requested_options=None,n_tests=5):
         output_dir = 'testing_convergence'
     elif set_name == 'meteorology':
         master_options = {'reference_temperature': [215.0,209.0,212.0,217.0,222.0],
-                          'layer_rhi': [120.0,105.0,110.0,130.0],
+                          'layer_rhi': [1.20,1.05,1.10,1.30],
                           'shear': [x*1.0e-3 for x in [4.0,0.0,2.0,6.0]],
                           'soot_ei': [1e15,1e12,1e13,1e14],
                           'lapse_rate': [-9.8,-0.001,-9.8+(2.5*0.667)],
@@ -216,6 +216,8 @@ def run_option_set(set_name,requested_options=None,n_tests=5):
     first_opt = option_list[0]
     default_val = options[first_opt][0]
     first_run_data = os.path.join(output_dir,f'O{first_opt}_V{default_val}.npz')
+    if not os.path.isdir(output_dir):
+        os.mkdir(output_dir)
     
     for option_num in requested_options:
         if option_num >= len(option_list):
