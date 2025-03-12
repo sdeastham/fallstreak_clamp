@@ -16,7 +16,8 @@ from clamp.contrail_properties import contrail_init
 class simulator_obj:
     def __init__(self,grid_opts,met_opts,aerosol_opts,rng_seed=None,dt_default: float=60.0,
                  share_initial_water=True,init_lognormal: bool=True,lognorm_standard_deviation: float=1.5,
-                 store_point_timeseries: bool=False, met_type: str='layer', nx_max: int=300):
+                 store_point_timeseries: bool=False, met_type: str='layer', nx_max: int=300,
+                 gridded_vars = ['iwc','rhi']):
         if met_type == 'layer':
             from clamp.met import met_obj
         elif met_type == 'arbitrary':
@@ -45,6 +46,8 @@ class simulator_obj:
         
         # Storing the output - do not initialize yet
         self.history = None
+        # Variables to be stored on the 2D grid
+        self.gridded_vars = gridded_vars
         
         # Do we expand the domain to follow RHi loss? This can slow down the code substantially
         self.check_rhi = False
@@ -101,7 +104,7 @@ class simulator_obj:
             #TODO: Turbulent dispersion
         self.t += dt
     
-    def run_case(self,dt_store=300,n_hours=12,n_bins=100,verbose=True,store_iwc=True,store_rhi=True,extension_factor=2.0):
+    def run_case(self,dt_store=300,n_hours=12,n_bins=100,verbose=True,extension_factor=2.0):
         try:
             from tqdm import tqdm
         except:
@@ -137,7 +140,7 @@ class simulator_obj:
         next_store = 0
         n_store = int(np.ceil(n_hours * 3600/ dt_store))
         if self.history is None:
-            self.history = history_data_obj(self.aerosol,store_point_timeseries=True,n_t=n_store+1)
+            self.history = history_data_obj(self.aerosol,store_point_timeseries=True,gridded_vars=self.gridded_vars,n_t=n_store+1)
             self.history.store(self.t,self.aerosol,self.met)
             next_store += dt_store
 
@@ -336,7 +339,7 @@ def setup_case_layer(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,nx_max=300,layer_d
     r_init_modified = np.cbrt(3.0*m_init/(4.0*np.pi*997.0))
 
     if sanity_check:
-        assert lapse_rate < 0, f'Positive lapse rate ({lapse_rate} K/km)'
+        assert lapse_rate <= 0, f'Positive lapse rate ({lapse_rate} K/km)'
         assert np.abs(lapse_rate) < 50, f'Lapse rate too large ({lapse_rate} K/km)'
     grid_opts = dict(x_range=x_range, dx=dx, y_range=y_range, dy=dy)
     met_opts = dict(p_ref=p_flight,T_ref=reference_temperature,lapse=lapse_rate,
