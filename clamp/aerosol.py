@@ -561,10 +561,16 @@ class aerosol_air_share(aerosol_tri):
         self.ode_rtol = ode_rtol
         # To avoid recomputation...
         self.__iwc_grid = None
+        self.__number_density = None
+        self.__cell_assignments = None
+        self.__idx_1d_unique = None
     
     def clear(self,*args,**kwargs):
         super().clear(*args,**kwargs)
         self.__iwc_grid = None
+        self.__number_density = None
+        self.__cell_assignments = None
+        self.__idx_1d_unique = None
     
     # This version maps crystals evenly
     def map_to_iwc(self,grid):
@@ -574,11 +580,32 @@ class aerosol_air_share(aerosol_tri):
             self.__iwc_grid = np.zeros((grid.shape))
             # No assignment if we're down to 2 clusters (no hull!)
             if self.n_clusters >= 3:
-                cell_assignments, idx_1d_unique = self.assign_cells(grid,approach=self.assignment_approach)
+                if self.__cell_assignments is None:
+                    cell_assignments, idx_1d_unique = self.assign_cells(grid,approach=self.assignment_approach)
+                else:
+                    cell_assignments = self.__cell_assignments
+                    idx_1d_unique = self.__idx_1d_unique
                 area_1d = grid.area.ravel()[idx_1d_unique]
                 cluster_area = np.matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
                 self.__iwc_grid.ravel()[idx_1d_unique] = np.matmul(cell_assignments.transpose(),self.cluster_mass/cluster_area)
         return self.__iwc_grid
+    
+    def map_to_number_density(self,grid):
+        # Returns number density, gridded, in #/m3
+        if self.__number_density is None:
+            # Update the ice water content grid
+            self.__number_density = np.zeros((grid.shape))
+            # No assignment if we're down to 2 clusters (no hull!)
+            if self.n_clusters >= 3:
+                if self.__cell_assignments is None:
+                    cell_assignments, idx_1d_unique = self.assign_cells(grid,approach=self.assignment_approach)
+                else:
+                    cell_assignments = self.__cell_assignments
+                    idx_1d_unique = self.__idx_1d_unique
+                area_1d = grid.area.ravel()[idx_1d_unique]
+                cluster_area = np.matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
+                self.__number_density.ravel()[idx_1d_unique] = np.matmul(cell_assignments.transpose(),self.crystals_per_cluster/cluster_area)
+        return self.__number_density
     
     def debug_assign(self,grid):
         if self.n_clusters >= 3:
