@@ -8,7 +8,6 @@ R_water = R_universal / molar_mass_water
 # Explicitly simulate crystal clusters
 class aerosol:
     def __init__(self,n_crystals=int(1e9),plume_width=60,plume_depth=500,n_clusters=1e3,r_init=1.0e-9,
-                 diffusion_limited=True,use_predictor_corrector_for_growth=True,
                  y_boundary=-np.inf,rng=None,use_kelvin_effect=False,
                  n_clusters_max=1e5,**kwargs):
         # Kelvin effect is off by default as it matters most:
@@ -57,8 +56,6 @@ class aerosol:
         self.n_clusters_initial = n_clusters_init_int
         self.x_init = self.x.copy()
         self.y_init = self.y.copy()
-        self.diffusion_limited = diffusion_limited
-        self.pc_growth = use_predictor_corrector_for_growth
         self.kelvin_effect = use_kelvin_effect
         self.share_saturation = True
     
@@ -576,6 +573,15 @@ class aerosol_air_share(aerosol_tri):
                 self.__iwc_grid.ravel()[idx_1d_unique] = np.matmul(cell_assignments.transpose(),self.cluster_mass/cluster_area)
         return self.__iwc_grid
     
+    def debug_assign(self,grid):
+        if self.n_clusters >= 3:
+            # Use exclusive assignment to get the "weighted-mean" cluster ID
+            cell_assignments, idx_1d_unique = self.assign_cells(grid,approach=self.assignment_approach)
+            #ca.ravel()[idx_1d_unique] = np.matmul(cell_assignments.transpose(),self.cluster_ids)
+            return cell_assignments, idx_1d_unique
+        else:
+            return None
+    
     def assignments(self,grid):
         ca = np.zeros(grid.shape)
         if self.n_clusters >= 3:
@@ -868,15 +874,15 @@ class aerosol_air_share(aerosol_tri):
         return cluster_array, idx_1d_unique
         
 class aerosol_nn_split(aerosol_air_share):
-    def __init__(self,*args,max_separation: float=2000.0,share_limit=None,yx_scaling: float=5,**kwargs):
+    def __init__(self,*args,max_separation: float=np.inf,share_limit=None,yx_scaling: float=5,**kwargs):
         # max_separation is the maximum distance two points can be apart
         # before void filling will be activated. Void filling adds new
         # superparticles at the centers of grid cells which do not contain
         # any but which are located within the convex hull
         self.max_separation = max_separation
         self.share_limit = share_limit
-        self.fill_voids = max_separation is not None and (not np.isinf(max_separation))
-        self.merge_groups = share_limit is not None and (not np.isinf(share_limit))
+        self.fill_voids = (max_separation is not None) and (not np.isinf(max_separation))
+        self.merge_groups = (share_limit is not None) and (not np.isinf(share_limit))
         self.max_create_rate = np.inf # Maximum number of new superparticles per second
         # yx_scaling dictates how much more we care about y separation than x separation
         # if yx_scaling is 1, then we weight them equally. However, if (say) yx_scaling

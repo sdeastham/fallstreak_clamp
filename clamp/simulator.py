@@ -16,7 +16,7 @@ from clamp.contrail_properties import contrail_init
 class simulator_obj:
     def __init__(self,grid_opts,met_opts,aerosol_opts,rng_seed=None,dt_default: float=60.0,
                  share_initial_water=True,init_lognormal: bool=True,lognorm_standard_deviation: float=1.5,
-                 store_point_timeseries: bool=False, met_type: str='layer', nx_max: int=100):
+                 store_point_timeseries: bool=False, met_type: str='layer', nx_max: int=300):
         if met_type == 'layer':
             from clamp.met import met_obj
         elif met_type == 'arbitrary':
@@ -53,7 +53,7 @@ class simulator_obj:
         self.adaptive_grid = nx_max > 0
         self.nx_max = nx_max
         
-    def advance(self,dt=None,subcycle=True,extension_factor=10.0):
+    def advance(self,dt=None,subcycle=True,extension_factor=5.0):
         if dt is None:
             dt = self.dt_default
         if self.aerosol.n_clusters > 0:
@@ -101,7 +101,7 @@ class simulator_obj:
             #TODO: Turbulent dispersion
         self.t += dt
     
-    def run_case(self,dt_store=300,n_hours=12,n_bins=100,verbose=True,store_iwc=True,store_rhi=True,extension_factor=5.0):
+    def run_case(self,dt_store=300,n_hours=12,n_bins=100,verbose=True,store_iwc=True,store_rhi=True,extension_factor=2.0):
         try:
             from tqdm import tqdm
         except:
@@ -195,7 +195,7 @@ class simulator_obj:
         self.met.stored_dt = None
         self.met.reset_rhi()
     
-    def check_grid(self,x_buffer=5.0e3,extension_factor=10,
+    def check_grid(self,x_buffer=5.0e3,extension_factor=5,
                    base_buffer=250.0,ceil_buffer=100.0):
         # x_buffer: minimum distance between the grid edge and the contrail
         # extension_factor: multiple on x_buffer for the grid extension
@@ -296,31 +296,39 @@ class simulator_obj:
         self.met.stored_dt = None
         self.met.reset_rhi()
 
-def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_seed=None,
-               diffusion_limited=True,use_predictor_corrector_for_growth=True,
-               n_crystal_clusters: int=int(1e3),r_init: float=1.0e-9,
-               time_step: float=300.0, reference_temperature: float=200.0,
-               layer_rhi: float=110.0, subsat_rhi: float=40.0,
-               soot_ei: float=2.8e14, lapse_rate: float=-9.8,
-               plume_depth: float=300, plume_width: float=100,
-               share_initial_water: bool=True,
-               sinking_loss_factor=0.0,init_lognormal=True,
-               lognorm_standard_deviation=1.5,
-               flight_velocity: float=250.0,
-               fuel_rate: float=3.0, updraft_cm_s: float=0.0,
-               sanity_check: bool=True,
-               store_point_timeseries: bool=False,
-               aerosol_extra_opts={},
-               **kwargs):
+def setup_case_layer(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,nx_max=300,layer_depth=1000,rng_seed=None,
+                     n_crystal_clusters: int=int(1e3),r_init: float=1.0e-9,
+                     time_step: float=300.0, reference_temperature: float=200.0,
+                     layer_rhi: float=1.1, subsat_rhi: float=0.4,
+                     soot_ei: float=2.8e14, lapse_rate: float=-9.8,
+                     share_initial_water: bool=True,
+                     init_lognormal=True,
+                     lognorm_standard_deviation=1.5,
+                     flight_velocity: float=250.0,
+                     fuel_rate: float=3.0, updraft_cm_s: float=0.0,
+                     sanity_check: bool=True,
+                     store_point_timeseries: bool=False,
+                     aerosol_extra_opts={},
+                     wing_span = 63.0, brunt_vaisala = 0.0115,
+                     activation_fraction: float = 1.0, # Fraction of emitted soot which gets activated
+                     **kwargs):
     x_range = [-1500,1500]
     y_range = [min(-1.2 * layer_depth,-1*(500+layer_depth)),200]
-    #soot_ei = 2.8e14 # particles/kg
-    #flight_velocity = 250.0 # m/s
-    #fuel_rate = 3.0 # kg/s
     ei_h2o = 1.25 # kg H2O/kg water
     fuel_water = ei_h2o * fuel_rate / flight_velocity
-    #sinking_loss_factor = 0.0 # Loss due to vortex sinking
-    n_crystals = soot_ei * (1.0-sinking_loss_factor) * fuel_rate / flight_velocity # crystals/m
+    activated_soot_ei = soot_ei*activation_fraction
+    
+    if sanity_check and (layer_rhi > 2 or subsat_rhi > 1):
+        raise ValueError('Relative humidities must be expressed as fractions, not humidities')
+    
+    # Use Lottermoser and Unterstrasser (2025) to determine the contrail dimensions and 
+    # vortex sinking crystal losses
+    f_survival, contrail_height, contrail_width = contrail_init(wingspan=wing_span, fuel_kg_s=fuel_rate,
+                                                                flight_speed=flight_velocity, temperature=reference_temperature,
+                                                                rh_ice=layer_rhi*100.0, EI_ice_eff=activated_soot_ei,
+                                                                brunt_vaisala=brunt_vaisala)
+    
+    n_crystals = activated_soot_ei * f_survival * fuel_rate / flight_velocity # crystals/m
     n_clusters = int(n_crystal_clusters) # Number of crystal clusters to track
 
     # Add fuel water and recompute r_init
@@ -334,43 +342,51 @@ def setup_case(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,layer_depth=1000,rng_see
     met_opts = dict(p_ref=p_flight,T_ref=reference_temperature,lapse=lapse_rate,
                   layer_depth=layer_depth,layer_rhi=layer_rhi,subsat_rhi=subsat_rhi,
                   shear=shear, updraft_cm_s=updraft_cm_s)
-    aerosol_opts = dict(n_crystals=n_crystals,plume_width=plume_width,plume_depth=plume_depth,
-                        n_clusters=n_clusters,diffusion_limited=diffusion_limited,
-                        use_predictor_corrector_for_growth=use_predictor_corrector_for_growth,
-                        r_init=r_init_modified,y_boundary=y_range[0],max_separation=dx) | aerosol_extra_opts
+    aerosol_opts = dict(n_crystals=n_crystals,plume_width=contrail_width,plume_depth=contrail_height,
+                        n_clusters=n_clusters,r_init=r_init_modified,y_boundary=y_range[0]) | aerosol_extra_opts
     return simulator_obj(grid_opts,met_opts,aerosol_opts,rng_seed=rng_seed,dt_default=time_step,
                          share_initial_water=share_initial_water,init_lognormal=init_lognormal,
-                         lognorm_standard_deviation=lognorm_standard_deviation,
+                         lognorm_standard_deviation=lognorm_standard_deviation,nx_max=nx_max,
                          store_point_timeseries=store_point_timeseries,**kwargs)
 
-def setup_case_arbitrary(  p_flight=200.0,dx=100,dy=10,rng_seed=None,
-                           diffusion_limited=True,use_predictor_corrector_for_growth=True,
+def setup_case_arbitrary(  p_flight=200.0,dx=100,dy=10,nx_max=300,rng_seed=None,
                            n_crystal_clusters: int=int(1e3),r_init: float=1.0e-9,
                            time_step: float=300.0, soot_ei: float=2.8e14,
-                           plume_depth: float=300, plume_width: float=100,
                            share_initial_water: bool=True,
-                           sinking_loss_factor=0.0,init_lognormal=True,
+                           init_lognormal=True,
                            lognorm_standard_deviation=1.5,
                            flight_velocity: float=250.0,
                            fuel_rate: float=3.0, updraft_cm_s: float=0.0,
                            sanity_check: bool=True,
                            store_point_timeseries: bool=False,
-                           p_met: nptyping.ArrayLike = [],
-                           T_met: nptyping.ArrayLike = [],
-                           rhi_met: nptyping.ArrayLike = [],
+                           p_met: nptyping.ArrayLike = [], # hPa
+                           T_met: nptyping.ArrayLike = [], # K
+                           rhi_met: nptyping.ArrayLike = [], # fraction
                            shear_met: nptyping.ArrayLike = [],
                            initial_y_depth=2000,
-                           aerosol_extra_opts={}, **kwargs):
-    
+                           aerosol_extra_opts={}, 
+                           wing_span = 63.0, brunt_vaisala = 0.0115,
+                           activation_fraction: float = 1.0,
+                           **kwargs):
     x_range = [-1500,1500]
     y_range = [-initial_y_depth,200]
-    #soot_ei = 2.8e14 # particles/kg
-    #flight_velocity = 250.0 # m/s
-    #fuel_rate = 3.0 # kg/s
     ei_h2o = 1.25 # kg H2O/kg water
     fuel_water = ei_h2o * fuel_rate / flight_velocity
-    #sinking_loss_factor = 0.0 # Loss due to vortex sinking
-    n_crystals = soot_ei * (1.0-sinking_loss_factor) * fuel_rate / flight_velocity # crystals/m
+    activated_soot_ei = soot_ei*activation_fraction
+    
+    if sanity_check and np.any(rhi_met > 2.0):
+        raise ValueError('Relative humidities should be expressed as fractions, not percentages')
+    
+    # Use Lottermoser and Unterstrasser (2025) to determine the contrail dimensions and 
+    # vortex sinking crystal losses
+    T_init = np.interp(p_flight,p_met,T_met) # Temperature at emission point
+    rhi_emit = np.interp(p_flight,p_met,rhi_met) # RHi at emission point
+    f_survival, contrail_height, contrail_width = contrail_init(wingspan=wing_span, fuel_kg_s=fuel_rate,
+                                                                flight_speed=flight_velocity, temperature=T_init,
+                                                                rh_ice=rhi_emit*100.0, EI_ice_eff=activated_soot_ei,
+                                                                brunt_vaisala=brunt_vaisala)
+    
+    n_crystals = activated_soot_ei * f_survival * fuel_rate / flight_velocity # crystals/m
     n_clusters = int(n_crystal_clusters) # Number of crystal clusters to track
 
     # Add fuel water and recompute r_init
@@ -380,13 +396,11 @@ def setup_case_arbitrary(  p_flight=200.0,dx=100,dy=10,rng_seed=None,
     grid_opts = dict(x_range=x_range, dx=dx, y_range=y_range, dy=dy)
     met_opts = dict(p_emit=p_flight,p_met=p_met,T_met=T_met,rhi_met=rhi_met,
                     shear_met=shear_met,updraft_cm_s=updraft_cm_s)
-    aerosol_opts = dict(n_crystals=n_crystals,plume_width=plume_width,plume_depth=plume_depth,
-                        n_clusters=n_clusters,diffusion_limited=diffusion_limited,
-                        use_predictor_corrector_for_growth=use_predictor_corrector_for_growth,
-                        r_init=r_init_modified,y_boundary=y_range[0],max_separation=dx) | aerosol_extra_opts
+    aerosol_opts = dict(n_crystals=n_crystals,plume_width=contrail_width,plume_depth=contrail_height,
+                        n_clusters=n_clusters,r_init=r_init_modified,y_boundary=y_range[0]) | aerosol_extra_opts
     return simulator_obj(grid_opts,met_opts,aerosol_opts,rng_seed=rng_seed,dt_default=time_step,
                          share_initial_water=share_initial_water,init_lognormal=init_lognormal,
-                         lognorm_standard_deviation=lognorm_standard_deviation,
+                         lognorm_standard_deviation=lognorm_standard_deviation,nx_max=nx_max,
                          store_point_timeseries=store_point_timeseries,met_type='arbitrary',**kwargs)
 
 def setup_case_apcemm(f_apcemm: str, **kwargs):
@@ -447,18 +461,9 @@ def read_apcemm_file(f_path,run_dir=None):
     T_init = np.interp(p_emit,np.flip(p_met),np.flip(T_met))
     rhi_emit = np.interp(p_emit,np.flip(p_met),np.flip(rhi_met))
     
-    # Use Lottermoser and Unterstrasser (2025) to determine the contrail dimensions and 
-    # vortex sinking crystal losses
-    init_opts = dict(wingspan=wing_span, fuel_kg_s=fuel_flow_rate, flight_speed=flight_speed,
-                     temperature=T_init, rh_ice=rhi_emit*100.0, EI_ice_eff=soot_num_ei, brunt_vaisala=0.0115)
-    f_survival, contrail_height, contrail_width = contrail_init(**init_opts)
-    
-    clamp_defaults = dict(time_step=300.0,dx=100.0,dy=10.0,rng_seed=None,n_crystal_clusters=int(1e3))
-    clamp_opts = dict(p_flight=p_emit, r_init=init_radius, soot_ei=soot_num_ei,
-                      sinking_loss_factor=1.0-f_survival,plume_depth=contrail_height,
-                      plume_width=contrail_width,fuel_rate=fuel_flow_rate,flight_velocity=flight_speed,
-                      p_met=p_met,T_met=T_met,shear_met=shear_met,rhi_met=rhi_met,
-                      **clamp_defaults)
+    clamp_opts = dict(p_flight=p_emit,r_init=init_radius,soot_ei=soot_num_ei,
+                      fuel_rate=fuel_flow_rate,flight_velocity=flight_speed,
+                      p_met=p_met,T_met=T_met,shear_met=shear_met,rhi_met=rhi_met)
     
     return clamp_opts
     
