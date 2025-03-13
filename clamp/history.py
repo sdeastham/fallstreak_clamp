@@ -174,7 +174,7 @@ class history_data_obj:
     def animate_iwc(self,*args,**kwargs):
         return self.animate_gridded('IWC',*args,**kwargs)
     
-    def animate_gridded(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False):
+    def animate_gridded(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False,regrid=False):
         import matplotlib.pyplot as plt
         import matplotlib.animation
         if quantity.lower() == 'iwc':
@@ -187,6 +187,11 @@ class history_data_obj:
             data = self.rhi_grid
             mult = 100.0
             label = 'RH$_i$, %'
+        elif quantity.lower() == 'radius':
+            data = self.r_grid
+            mult = 1.0e6
+            clim_min = 0
+            label = 'Radius, µm'
         
         im_args = {}
         if clim is None:
@@ -196,18 +201,51 @@ class history_data_obj:
         if log_color:
             from matplotlib.colors import LogNorm
             im_args = {'norm': LogNorm(vmin=clim[0], vmax=clim[1])}
-        f, ax = plt.subplots()
         
-        im = ax.pcolormesh(self.x_edge[0],self.y_edge[0],mult*data[0],**im_args)
+        if xlim is None:
+            xlim = [min([np.min(x) for x in self.x_edge]),max([np.max(x) for x in self.x_edge])]
+        if ylim is None:
+            ylim = [min([np.min(x) for x in self.y_edge]),max([np.max(x) for x in self.y_edge])]
+            
+        if regrid:
+            import scipy.interpolate
+            nx_plot = 200
+            ny_plot = 100
+            xe_plot = np.linspace(xlim[0],xlim[1],nx_plot+1)
+            ye_plot = np.linspace(ylim[0],ylim[1],ny_plot+1)
+            dx_plot = xe_plot[1] - xe_plot[0]
+            xm = (xe_plot[:-1] + xe_plot[1:]) * 0.5
+            ym = (ye_plot[:-1] + ye_plot[1:]) * 0.5
+            xmg, ymg = np.meshgrid(xm,ym)
+            data_plot = []
+            x0 = np.nan
+            y0 = np.nan
+            # Interpolate every frame's data onto one grid
+            for i in range(len(data)):
+                xe_curr = self.x_edge[i]
+                ye_curr = self.y_edge[i]
+                dx = xe_curr[1] - xe_curr[0]
+                method = 'linear' if dx > dx_plot else 'nearest'
+                xm_curr = (xe_curr[1:] + xe_curr[:-1])*0.5
+                ym_curr = (ye_curr[1:] + ye_curr[:-1])*0.5
+                xmcg, ymcg = np.meshgrid(xm_curr,ym_curr)
+                #interp = scipy.interpolate.LinearNDInterpolator(list(zip(xmcg,ymcg)),data[i])
+                data_plot.append(scipy.interpolate.interpn((xm_curr,ym_curr),
+                                                           data[i].transpose(),
+                                                           (xmg,ymg),method=method,
+                                                           bounds_error=False))
+        else:
+            xe_plot = self.x_edge[0]
+            ye_plot = self.y_edge[0]
+            data_plot = data
+        
+        f, ax = plt.subplots()
+        im = ax.pcolormesh(xe_plot,ye_plot,mult*data_plot[0],**im_args)
         
         # Colors
         cb = plt.colorbar(im,ax=ax,orientation='vertical')
         cb.set_label(label)
         im.set_clim(clim)
-        if xlim is None:
-            xlim = [min([np.min(x) for x in self.x_edge]),max([np.max(x) for x in self.x_edge])]
-        if ylim is None:
-            ylim = [min([np.min(x) for x in self.y_edge]),max([np.max(x) for x in self.y_edge])]
         ax.set_xlim(xlim)
         ax.set_ylim(ylim)
         if cmap is not None:
@@ -216,21 +254,29 @@ class history_data_obj:
         # Make sure the background is zeros
         ax.set_facecolor(plt.colormaps[cmap](0))
         
-        im_container = [im]
-        
-        def animate(i):
-            # Can no longer use im.set_array, as the dimensions change continuously
-            im_container.pop()
-            im = ax.pcolormesh(self.x_edge[i],self.y_edge[i],mult*data[i],**im_args)
-            if cmap is not None:
-                im.set_cmap(cmap)
-            im.set_clim(clim)
-            im_container.append(im)
-            
-            t = self.t[i]
-            n_hours = np.floor(t/3600.0)
-            n_min = np.floor((t - (n_hours*3600.0))/60.0)
-            ax.set_title(f'Time: {n_hours:2.0f}h{n_min:2.0f}m')
+        if regrid:
+            def animate(i):
+                im.set_array(mult*data_plot[i],**im_args)
+                
+                t = self.t[i]
+                n_hours = np.floor(t/3600.0)
+                n_min = np.floor((t - (n_hours*3600.0))/60.0)
+                ax.set_title(f'Time: {n_hours:2.0f}h{n_min:2.0f}m')
+        else:
+            im_container = [im]
+            def animate(i):
+                # Can no longer use im.set_array, as the dimensions change continuously
+                im_container.pop()
+                im = ax.pcolormesh(self.x_edge[i],self.y_edge[i],mult*data[i],**im_args)
+                if cmap is not None:
+                    im.set_cmap(cmap)
+                im.set_clim(clim)
+                im_container.append(im)
+
+                t = self.t[i]
+                n_hours = np.floor(t/3600.0)
+                n_min = np.floor((t - (n_hours*3600.0))/60.0)
+                ax.set_title(f'Time: {n_hours:2.0f}h{n_min:2.0f}m')
             
         ani = matplotlib.animation.FuncAnimation(f,animate,frames=len(data))
         # Write the following two lines to then actually show the animation
