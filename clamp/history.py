@@ -174,13 +174,16 @@ class history_data_obj:
     def animate_iwc(self,*args,**kwargs):
         return self.animate_gridded('IWC',*args,**kwargs)
     
-    def animate_gridded(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False,regrid=False):
+    def animate_radius(self,*args,**kwargs):
+        return self.animate_gridded('radius',*args,**kwargs)
+    
+    def animate_gridded(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False,regrid=False,ax=None):
         import matplotlib.pyplot as plt
         import matplotlib.animation
         if quantity.lower() == 'iwc':
             clim_min = 0
             data = self.iwc_grid
-            mult = 1.0e-3 # kg/m3 -> g/cm3
+            mult = 1.0e6 # kg/m3 -> mg/m3 (1.0e-3 for g/cm3)
             label = 'IWC, g/cm$^3$'
         elif quantity.lower() == 'rhi':
             clim_min = 90
@@ -239,7 +242,12 @@ class history_data_obj:
             ye_plot = self.y_edge[0]
             data_plot = data
         
-        f, ax = plt.subplots()
+        gen_new_figure = (ax is None)
+        if gen_new_figure:
+            f, ax = plt.subplots()
+        else:
+            f = ax.figure
+            
         im = ax.pcolormesh(xe_plot,ye_plot,mult*data_plot[0],**im_args)
         
         # Colors
@@ -256,7 +264,7 @@ class history_data_obj:
         
         if regrid:
             def animate(i):
-                im.set_array(mult*data_plot[i],**im_args)
+                im.set_array(mult*data_plot[i])
                 
                 t = self.t[i]
                 n_hours = np.floor(t/3600.0)
