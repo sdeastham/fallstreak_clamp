@@ -11,27 +11,12 @@ class met_obj:
     def __init__(self,grid: grid_obj,T_ref,lapse,layer_depth,layer_rhi,subsat_rhi,p_ref,shear,updraft_cm_s=0.0,t_init: datetime=None,horizontal_eddy_diffusivity: float=10.0):
         # Fixed layer assumption
         self.T_ref = T_ref # K
-        self.lapse = lapse # K/km, positive = up (i.e. this should be negative in most cases)
-        self.lapse_m = lapse * 1.0e-3 # K/m
-        self.layer_depth = layer_depth # m
-        self.layer_rhi = layer_rhi # fraction
-        self.subsat_rhi = subsat_rhi # fraction
         self.p_ref = p_ref # hPa
         self.grid = grid
-        self.shear = shear # m/s/m
-        self.eddy_diffusivity = horizontal_eddy_diffusivity # m/s2, horizontal only
-        self.regenerate_profiles()
         
-        # Store a copy of the vertical profile so that we can expand the grid
-        # without recalculating everything
-        self.h2o_1D = self.h2o_1D_initial.copy()
-        self.h2o_molec_density_background = np.tile(self.h2o_1D[:,None],
-                                                   (1,self.grid.nx))
-        # Overwrite the entire field
-        self.h2o_molec_density = self.h2o_molec_density_background.copy()
-        # Convert from cm/s (updraft) to Pa/s
-        self.omega = self.updraft_to_omega(updraft_cm_s)
-        self.reset_rhi()
+        # Initialise all met data
+        self.set_profiles(lapse,layer_depth,layer_rhi,subsat_rhi,p_ref,shear,updraft_cm_s,first_call=True)
+        self.eddy_diffusivity = horizontal_eddy_diffusivity # m/s2, horizontal only
         
         # Don't care about the time
         if t_init is None:
@@ -41,6 +26,20 @@ class met_obj:
     
     def update_time(self,dt_seconds: float):
         self.t_current += timedelta(seconds=dt_seconds)
+    
+    def set_profiles(self,lapse,layer_depth,layer_rhi,subsat_rhi,p_ref,shear,updraft_cm_s=0.0,first_call=False):
+        
+        self.lapse_m = lapse * 1.0e-3 # K/m, positive = up (i.e. this should be negative in most cases)
+        self.layer_depth = layer_depth # m
+        self.layer_rhi = layer_rhi # fraction
+        self.subsat_rhi = subsat_rhi # fraction
+        self.shear = shear # m/s/m
+        self.updraft_cm_s = updraft_cm_s
+        self.regenerate_profiles()
+        
+        if first_call:
+            self.h2o_molec_density = self.h2o_molec_density_background.copy()
+            self.reset_rhi()
     
     def regenerate_profiles(self):
         # Recalculate the vertical profiles for a new y-grid
@@ -52,6 +51,17 @@ class met_obj:
 
         # Get the water vapor saturation pressure in each grid cell
         self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
+        
+        # Store a copy of the vertical profile so that we can expand the grid
+        # without recalculating everything
+        new_h2o_1D = self.h2o_1D_initial.copy()
+        self.h2o_1D = new_h2o_1D
+        self.h2o_molec_density_background = np.tile(new_h2o_1D[:,None],
+                                                    (1,self.grid.nx))
+        
+        # Convert from cm/s (updraft) to Pa/s
+        # Need reference pressure and temperature to have been set
+        self.omega = self.updraft_to_omega(self.updraft_cm_s)
     
     @property
     def h2o_1D_initial(self):

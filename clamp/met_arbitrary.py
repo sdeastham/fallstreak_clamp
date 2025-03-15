@@ -25,15 +25,33 @@ class met_obj:
     def __init__(self,grid: grid_obj,p_emit,p_met,T_met,rhi_met,shear_met = None,wind_met = None,updraft_cm_s=0.0, t_init: datetime=None, horizontal_eddy_diffusivity: float=10.0):
         
         # Allocate an altitude to each met data point
-        self.p_met = p_met # hPa
         self.p_ref = p_emit # hPa
+        self.altitude_ref = isa.pressure_to_altitude([p_emit*100.0])[0]
+        self.eddy_diffusivity = horizontal_eddy_diffusivity # m/s2, for diffusion of water only
+        
+        self.grid = grid
+        
+        # Set vertical profiles
+        self.set_profiles(p_met,T_met,rhi_met,shear_met,wind_met,updraft_cm_s,first_call=True)
+        
+        if t_init is None:
+            t_init = datetime(2019,1,1,0,0,0)
+        self.t_init = t_init
+        self.t_current = t_init
+        
+    def update_time(self,dt: float):
+        self.t_current += timedelta(seconds=dt)
+    
+    def set_profiles(self,p_met,T_met,rhi_met,shear_met=None,wind_met=None,updraft_cm_s=0.0,first_call=False):
+        # Allocate an altitude to each met data point
+        self.p_met = p_met # hPa
         self.T_met = T_met # K
         self.rhi_met = rhi_met # fraction
-        self.altitude_ref = isa.pressure_to_altitude([p_emit*100.0])[0]
         
         # Estimate the altitude of each pressure mid-point in the met data
         self.estimate_met_data_altitudes()
         
+        # Set the wind velocities according to the meteorology
         n_met = p_met.size
         if wind_met is None:
             assert shear_met is not None, 'Either shear or wind must be provided'
@@ -49,44 +67,19 @@ class met_obj:
             # Simple interpolation is fine
             self.wind_edge_met = np.interp(self.y_edge_met,self.y_met,wind_met)
         
-        #rhi_profile = np.where(self.grid.y_mid>(-1.0*layer_depth),layer_rhi/100.0,subsat_rhi/100.0)
-        self.grid = grid
-        self.set_pressures() # creates self.p_edge in hPa
-        p_mid_Pa = self.p_mid * 1.0e2
-        self.grid.y_mid = self.pressures_to_altitudes(p_mid_Pa)
-        self.set_temperatures()
-        self.set_densities() # creates air mass and number densities per grid cell in kg/m3 and molec/cm3 respectively
-        self.T_ref = self.temperature_sample(0) # Get the temperature at the emission point
-        # Convert from cm/s (updraft) to Pa/s
-        self.omega = self.updraft_to_omega(updraft_cm_s)
-
         # Make it so that wind velocities are zero at the emission altitude
         self.wind_edge_met -= self.wind_sample(0)
         
-        # For diffusion of water vapour only
-        self.eddy_diffusivity = horizontal_eddy_diffusivity # m/s2
-        
-        # Get the water vapor saturation pressure in each grid cell
-        self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
-        # Store a copy of the vertical profile so that we can expand the grid
-        # without recalculating everything
-        self.h2o_1D = self.h2o_1D_initial.copy()
-        # 2D FIELD
-        self.h2o_molec_density = np.tile(self.h2o_1D[:,None],
-                                         (1,self.grid.nx))
-        self.h2o_molec_density_background = self.h2o_molec_density.copy()
+        # Calculate properties on the model grid now that the meteorology has been updated
+        self.updraft_cm_s = updraft_cm_s
+        self.regenerate_profiles()
+
+        if first_call:
+            self.h2o_molec_density = self.h2o_molec_density_background.copy()
         self.reset_rhi()
-        
-        if t_init is None:
-            t_init = datetime(2019,1,1,0,0,0)
-        self.t_init = t_init
-        self.t_current = t_init
-        
-    def update_time(self,dt: float):
-        self.t_current += timedelta(seconds=dt_seconds)
     
     def regenerate_profiles(self):
-        # Recalculate the vertical profiles for a new y-grid
+        # Recalculate the vertical profiles
         # Assume that at this point y-edge is set
         self.set_pressures() # creates self.p_edge in hPa
         self.set_temperatures()
@@ -95,6 +88,16 @@ class met_obj:
 
         # Get the water vapor saturation pressure in each grid cell
         self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
+        
+        # Store a copy of the vertical profile so that we can expand the grid
+        # without recalculating everything
+        new_h2o_1D = self.h2o_1D_initial.copy()
+        self.h2o_1D = new_h2o_1D
+        self.h2o_molec_density_background = np.tile(new_h2o_1D[:,None],
+                                                    (1,self.grid.nx))
+        
+        # Convert from cm/s (updraft) to Pa/s
+        self.omega = self.updraft_to_omega(self.updraft_cm_s)
     
     @property
     def h2o_1D_initial(self):
@@ -368,7 +371,8 @@ class met_obj:
         # Convert an updraft (in cm/s) at the reference
         # pressure into a pressure velocity (in Pa/s)
         # dp/dt = dp/dz * dz/dt = -rho * g * dz/dt
-        rho = 100.0 * self.p_ref * molar_mass_air / (R_universal * self.T_ref)
+        T_ref = self.temperature_sample(0)
+        rho = 100.0 * self.p_ref * molar_mass_air / (R_universal * T_ref)
         return -1.0 * rho * g0 * (0.01 * updraft_cm_s) # Convert to m/s, then Pa/s
 
     def advect_h2o(self,dt,apply_diffusion=True):

@@ -260,17 +260,15 @@ class simulator_obj:
                 ye_new[i] = ye[0] - (base_offset - i)*dy
             for i in range(ceil_offset):
                 ye_new[base_offset+old_ny+1+i] = ye[-1] + (i+1)*dy
-            old_h2o_1D = self.met.h2o_1D.copy()
             # Midpoints will be overwritten during regeneration
             self.met.grid.update_y(ye_new,force_2d=True)
             self.met.regenerate_profiles()
-            # Get the new background H2O
-            new_h2o_1D = self.met.h2o_1D_initial.copy()
-            new_h2o_1D[base_offset:(base_offset+old_ny)] = old_h2o_1D
-            self.met.h2o_1D = new_h2o_1D
-            self.met.h2o_molec_density_background = np.tile(new_h2o_1D[:,None],
-                                                         (1,self.met.grid.nx))
+            # Copy in the old H2O field
             h2o_new = self.met.h2o_molec_density_background.copy()
+            # For now, just copy in everything
+            #is_old = np.full(h2o_new.shape,False)
+            #is_old[base_offset:(base_offset+old_ny),:] = True
+            #h2o_new[is_old] = h2o_old.copy()
             h2o_new[base_offset:(base_offset+old_ny),:] = h2o_old.copy()
             self.met.h2o_molec_density = h2o_new
         
