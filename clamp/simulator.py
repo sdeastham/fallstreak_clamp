@@ -134,8 +134,8 @@ class simulator_obj:
                 self.aerosol.y = self.met.pressures_to_altitudes(p_before + delta_p)
             if self.adaptive_grid:
                 self.adapt_grid()
-                if self.aerosol.fill_voids:
-                    self.aerosol.max_separation = max(self.aerosol.max_separation,self.met.grid.dx)
+            if self.aerosol.fill_voids:
+                self.aerosol.max_separation = max(self.aerosol.max_separation,self.met.grid.dx)
             #TODO: Turbulent dispersion
         self.t += dt
 
@@ -183,11 +183,11 @@ class simulator_obj:
             i_met += 1
         
         # Run without interpolation (do this externally!)
-        with tqdm(total=n_seconds,disable=not verbose,unit='s') as pbar:
+        with tqdm(total=int(n_seconds),disable=not verbose,unit='s') as pbar:
             for i_met in range(prev_met,n_met):
                 # Terminate the simulation if complete
                 if self.t > 0 and self.aerosol.n_clusters == 0:
-                    pbar.update(n_seconds-(self.t-t_start))
+                    pbar.update(int(t_end-self.t))
                     break
                 # Update meteorology
                 if i_met != prev_met:
@@ -200,8 +200,10 @@ class simulator_obj:
                 else:
                     t_met_end = t_met[i_met+1]
                 dt_section = t_met_end - self.t
+                t_before = self.t
                 self.run_fixed(dt_store=dt_store,n_seconds=dt_section,verbose=False)
-                pbar.update(dt_section)
+                # Allow for the fact that the step may not have completed
+                pbar.update(int(self.t - t_before))
     
     def run_fixed(self,dt_store: int=300,n_seconds: int=12*3600,verbose: bool=True):
         # Set up the storage object if it doesn't already exist
@@ -254,14 +256,14 @@ class simulator_obj:
         h2o_old = np.zeros((grid.ny,nx_new*n_reduce_x))
         h2o_old[:,:nx_old] = self.met.h2o_molec_density.copy()
         for ix in range(nx_old,nx_new*n_reduce_x):
-            h2o_old[:,ix] = self.met.h2o_1D[:]
+            h2o_old[:,ix] = self.met.h2o_1D_initial[:]
         # Take the average of every n_reduce_x columns
         h2o_new = np.mean(h2o_old.reshape(grid.ny,nx_new,n_reduce_x),axis=-1)
         
         # Now assign and update the grid
         x_range = [grid.x_edge[0],dx_new*nx_new+grid.x_edge[0]]
         self.met.grid.update_x(x_range,dx_new,force_2d=True)
-        self.met.h2o_molec_density_background = np.tile(self.met.h2o_1D[:,None],
+        self.met.h2o_molec_density_background = np.tile(self.met.h2o_1D_initial[:,None],
                                                          (1,grid.nx))
         self.met.h2o_molec_density = h2o_new
         
@@ -359,11 +361,11 @@ class simulator_obj:
                 x_range[0] -= x_buffer_rounded
             old_nx = self.met.grid.nx
             self.met.grid.update_x(x_range,dx,force_2d=True)
-            h2o_new = np.tile(self.met.h2o_1D[:,None],(1,self.met.grid.nx))
+            h2o_new = np.tile(self.met.h2o_1D_initial[:,None],(1,self.met.grid.nx))
             h2o_new[:,left_offset:(left_offset+old_nx)] = h2o_old.copy()
             self.met.h2o_molec_density = h2o_new.copy()
             # Regenerate the "background" H2O field
-            self.met.h2o_molec_density_background = np.tile(self.met.h2o_1D[:,None],(1,self.met.grid.nx))
+            self.met.h2o_molec_density_background = np.tile(self.met.h2o_1D_initial[:,None],(1,self.met.grid.nx))
         # Reset the advection arrays
         self.met.stored_dt = None
         self.met.reset_rhi()
