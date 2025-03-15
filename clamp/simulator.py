@@ -11,6 +11,37 @@ from clamp.grid import grid_obj
 from clamp.history import history_data_obj
 from clamp.contrail_properties import contrail_init
 
+try:
+    from tqdm import tqdm
+except:
+    # Implement a simple progress indicator
+    from time import time
+    class tqdm:
+        def __init__(self,total,disable=False,**kwargs):
+            self.total = total
+            self.progress = 0
+            self.update_pcg_freq = 10.0
+            self.next_update_pcg = self.update_pcg_freq
+            self.verbose = not disable
+        def __enter__(self):
+            if self.verbose:
+                print('Beginning simulation')
+            self.t = time()
+            self.n_last_update = 0
+            return self
+        def update(self,n):
+            self.progress += n
+            if self.verbose and (100.0*self.progress/self.total) >= self.next_update_pcg:
+                self.t_last = self.t
+                self.t = time()
+                t_per_iter = (self.t - self.t_last)/(self.progress - self.n_last_update)
+                self.n_last_update = self.progress
+                self.next_update_pcg += self.update_pcg_freq
+                print(f' --> {self.progress/self.total:10.2%} complete ({t_per_iter:10.6f} s per iter)')
+        def __exit__(self,exception_type,exception_value,exception_traceback):
+            if self.verbose:
+                print('Simulation complete.')
+
 # CLAMP
 # Contrail Layer Approximation using Multi-crystal Parcels
 class simulator_obj:
@@ -43,6 +74,9 @@ class simulator_obj:
         self.aerosol = aerosol_pop
         self.t = 0
         self.dt_default = dt_default # seconds
+        
+        # Next storage time (always store initial conditions)
+        self.next_store = 0
         
         # Storing the output - do not initialize yet
         self.history = None
@@ -105,59 +139,31 @@ class simulator_obj:
         self.t += dt
     
     def run_case(self,dt_store=300,n_hours=12,n_bins=100,verbose=True,extension_factor=2.0):
-        try:
-            from tqdm import tqdm
-        except:
-            # Implement a simple progress indicator
-            from time import time
-            class tqdm:
-                def __init__(self,total,disable=False):
-                    self.total = total
-                    self.progress = 0
-                    self.update_pcg_freq = 10.0
-                    self.next_update_pcg = self.update_pcg_freq
-                    self.verbose = not disable
-                def __enter__(self):
-                    if self.verbose:
-                        print('Beginning simulation')
-                    self.t = time()
-                    self.n_last_update = 0
-                    return self
-                def update(self,n):
-                    self.progress += n
-                    if self.verbose and (100.0*self.progress/self.total) >= self.next_update_pcg:
-                        self.t_last = self.t
-                        self.t = time()
-                        t_per_iter = (self.t - self.t_last)/(self.progress - self.n_last_update)
-                        self.n_last_update = self.progress
-                        self.next_update_pcg += self.update_pcg_freq
-                        print(f' --> {self.progress/self.total:10.2%} complete ({t_per_iter:10.6f} s per iter)')
-                def __exit__(self,exception_type,exception_value,exception_traceback):
-                    if self.verbose:
-                        print('Simulation complete.')
-                
         # Set up the storage object if it doesn't already exist
-        next_store = 0
-        n_store = int(np.ceil(n_hours * 3600/ dt_store))
         if self.history is None:
+            n_store = int(np.ceil(n_hours * 3600/ dt_store))
             self.history = history_data_obj(self.aerosol,store_point_timeseries=True,gridded_vars=self.gridded_vars,n_t=n_store+1)
             self.history.store(self.t,self.aerosol,self.met)
-            next_store += dt_store
-
-        with tqdm(total=n_hours*3600,disable=not verbose) as pbar:
-            while self.t < 3600 * n_hours:
+            self.next_store += dt_store
+        
+        if self.aerosol.n_clusters == 0:
+            print('Contrail has evaporated.')
+            return
+            
+        run_end = (3600 * n_hours) + self.t
+        with tqdm(total=n_hours*3600,disable=not verbose,unit='s') as pbar:
+            while self.t < run_end:
                 t_prev = self.t
                 self.met.update_time(self.t)
                 self.advance(extension_factor=extension_factor)
-                t = self.t
-                if t >= next_store:
-                    self.history.store(t,self.aerosol,self.met)
-                    next_store += dt_store
+                if self.t >= self.next_store:
+                    self.history.store(self.t,self.aerosol,self.met)
+                    self.next_store += dt_store
                 # Halt the simulation if no crystal clusters remain
                 if self.aerosol.n_clusters == 0:
-                    pbar.update(int(n_hours*3600-t_prev))
+                    pbar.update(int(run_end-t_prev))
                     break
-                pbar.update(int(t-t_prev))
+                pbar.update(int(self.t-t_prev))
     
     def adapt_grid(self):
         # Degrade grid resolution to keep number of grid cells within
