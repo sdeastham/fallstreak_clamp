@@ -1,7 +1,6 @@
 import numpy as np
 import numpy.typing as nptyping
 import os
-import scipy.sparse
 import atm_physics
 from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
 
@@ -10,6 +9,8 @@ from clamp.aerosol import aerosol_nn_split as aerosol
 from clamp.grid import grid_obj
 from clamp.history import history_data_obj
 from clamp.contrail_properties import contrail_init
+
+from warnings import warn
 
 try:
     from tqdm import tqdm
@@ -48,7 +49,7 @@ class simulator_obj:
     def __init__(self,grid_opts,met_opts,aerosol_opts,rng_seed=None,dt_default: float=60.0,
                  share_initial_water=True,init_lognormal: bool=True,lognorm_standard_deviation: float=1.5,
                  store_point_timeseries: bool=False, met_type: str='layer', nx_max: int=300,
-                 gridded_vars = ['iwc','rhi']):
+                 gridded_vars = ['iwc','rhi'],track_boundary_rhi=False):
         if met_type == 'layer':
             from clamp.met import met_obj
         elif met_type == 'arbitrary':
@@ -84,7 +85,7 @@ class simulator_obj:
         self.gridded_vars = gridded_vars
         
         # Do we expand the domain to follow RHi loss? This can slow down the code substantially
-        self.check_rhi = False
+        self.check_rhi = track_boundary_rhi
         
         # Do we use an adaptive grid?
         self.adaptive_grid = nx_max > 0
@@ -137,11 +138,75 @@ class simulator_obj:
                     self.aerosol.max_separation = max(self.aerosol.max_separation,self.met.grid.dx)
             #TODO: Turbulent dispersion
         self.t += dt
+
+    def run_case(self,*args,**kwargs):
+        warn("Use run_evolving or run_fixed instead",DeprecationWarning)
+        self.run_fixed(*args,**kwargs)
     
-    def run_case(self,dt_store=300,n_hours=12,n_bins=100,verbose=True,extension_factor=2.0):
+    def run_evolving(self,dt_store: int=300,n_seconds: int=12*3600,verbose: bool=True,
+                     t_met=None,rhi_met=None,T_met=None,shear_met=None,updraft_met=None):
+        # It is assumed that the met is provided on a set of n_p fixed pressure levels, and 
+        # the initial conditions were supplied at simulator initialization. The number n_p
+        # must be constant.
+        #   t_met       List or 1-D array of times (in seconds) since simulation start. Dimensions: [t]
+        #   rhi_met     2-D array of RHi (fraction). Dimensions: [t x n_p]
+        #   T_met       2-D array of temperature (K). Dimensions: [t x n_p]
+        #   shear_met   1-D array of shear (m/s/m). Dimensions: [t]
+        #   updraft_met 1-D array of updraft values (cm/s). Dimensions: [t]
+        # Any fields which are not supplied are simply left at their initial values.
+        prev_met = 0
+        t_start = self.t
+        t_end = t_start + n_seconds
+        n_met = len(t_met)
+        # Currently, changes in temperature manifest as a change in the relative
+        # humidity at the boundary rather than a change in the grid temperatures.
+        evolve_T = T_met is not None
+        evolve_rhi = rhi_met is not None
+        evolve_shear = shear_met is not None
+        evolve_updraft = updraft_met is not None
+        
+        def gen_args(i_met):
+            met_args = {}
+            if evolve_T:
+                met_args['T_met'] = T_met[i_met,...]
+            if evolve_rhi:
+                met_args['rhi_met'] = rhi_met[i_met,...]
+            if evolve_shear:
+                met_args['shear_met'] = shear_met[i_met]
+            if evolve_updraft:
+                met_args['updraft_cm_s'] = updraft_met[i_met]
+            return met_args
+        
+        # Check which meteorology period we are in
+        i_met = prev_met
+        while i_met < (n_met-1) and self.t > t_met[i_met+1]:
+            i_met += 1
+        
+        # Run without interpolation (do this externally!)
+        with tqdm(total=n_seconds,disable=not verbose,unit='s') as pbar:
+            for i_met in range(prev_met,n_met):
+                # Terminate the simulation if complete
+                if self.t > 0 and self.aerosol.n_clusters == 0:
+                    pbar.update(n_seconds-(self.t-t_start))
+                    break
+                # Update meteorology
+                if i_met != prev_met:
+                    self.met.set_profiles(**gen_args(i_met))
+                    prev_met = i_met
+                # Run to the next met time
+                if i_met == (n_met-1):
+                    # Assume last condition is held constant until the end of the simulation
+                    t_met_end = t_end
+                else:
+                    t_met_end = t_met[i_met+1]
+                dt_section = t_met_end - self.t
+                self.run_fixed(dt_store=dt_store,n_seconds=dt_section,verbose=False)
+                pbar.update(dt_section)
+    
+    def run_fixed(self,dt_store: int=300,n_seconds: int=12*3600,verbose: bool=True):
         # Set up the storage object if it doesn't already exist
         if self.history is None:
-            n_store = int(np.ceil(n_hours * 3600/ dt_store))
+            n_store = int(np.ceil(n_seconds/dt_store))
             self.history = history_data_obj(self.aerosol,store_point_timeseries=True,gridded_vars=self.gridded_vars,n_t=n_store+1)
             self.history.store(self.t,self.aerosol,self.met)
             self.next_store += dt_store
@@ -150,12 +215,12 @@ class simulator_obj:
             print('Contrail has evaporated.')
             return
             
-        run_end = (3600 * n_hours) + self.t
-        with tqdm(total=n_hours*3600,disable=not verbose,unit='s') as pbar:
+        run_end = n_seconds + self.t
+        with tqdm(total=n_seconds,disable=not verbose,unit='s') as pbar:
             while self.t < run_end:
                 t_prev = self.t
                 self.met.update_time(self.t)
-                self.advance(extension_factor=extension_factor)
+                self.advance()
                 if self.t >= self.next_store:
                     self.history.store(self.t,self.aerosol,self.met)
                     self.next_store += dt_store

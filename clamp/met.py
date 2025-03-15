@@ -28,11 +28,13 @@ class met_obj:
         self.t_current += timedelta(seconds=dt_seconds)
     
     def set_profiles(self,lapse,layer_depth,layer_rhi,subsat_rhi,p_ref,shear,updraft_cm_s=0.0,first_call=False):
-        
-        self.lapse_m = lapse * 1.0e-3 # K/m, positive = up (i.e. this should be negative in most cases)
-        self.layer_depth = layer_depth # m
-        self.layer_rhi = layer_rhi # fraction
-        self.subsat_rhi = subsat_rhi # fraction
+        # Lapse rate and RHi profiles can only be set on the first call. More complex scenarios should
+        # use met_arbitrary
+        if first_call:
+            self.lapse_m = lapse * 1.0e-3 # K/m, positive = up (i.e. this should be negative in most cases)
+            self.layer_depth = layer_depth # m
+            self.layer_rhi = layer_rhi # fraction
+            self.subsat_rhi = subsat_rhi # fraction
         self.shear = shear # m/s/m
         self.updraft_cm_s = updraft_cm_s
         self.regenerate_profiles()
