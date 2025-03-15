@@ -42,59 +42,136 @@ class met_obj:
     def update_time(self,dt: float):
         self.t_current += timedelta(seconds=dt)
     
-    def set_profiles(self,p_met,T_met,rhi_met,shear_met=None,wind_met=None,updraft_cm_s=0.0,first_call=False):
-        # Allocate an altitude to each met data point
-        self.p_met = p_met # hPa
-        self.T_met = T_met # K
-        self.rhi_met = rhi_met # fraction
+    def set_profiles(self,p_met=None,T_met=None,rhi_met=None,shear_met=None,wind_met=None,updraft_cm_s=0.0,first_call=False):
+        # Set vertical profiles for meteorological data - the boundary condition
+        
+        # New T or RHi vectors need to be interpreted, as the vertical temperature profile
+        # is fixed after model initialization (see notes below). Changes in temperature after
+        # that point will only affect how the meteorological boundary conition RHi is
+        # interpreted.
+        new_T = T_met is not None
+        new_rhi = rhi_met is not None
+        
+        # Updating the pressures on which met data are interpreted is theoretically fine, but for
+        # now we want to avoid this - it will cause all sorts of headaches when considering how
+        # temperature and RHi are considered.
+        new_p = p_met is not None
+        assert not (new_p and (not first_call)), 'Met pressure vector must not change after model initialization'
+        
+        # Shear and updraft are more straightforward.
+        update_shear = (wind_met is not None) or (shear_met is not None)
+        update_updraft = updraft_cm_s is not None
+        
+        if first_call and not (new_p and new_T and new_rhi and update_shear):
+            raise ValueError('Insufficient information to initialize simulation. Please provide full meteorological data (minimum: p, T, RHi, shear).')
+        elif not (new_p or new_T or new_rhi or update_shear or update_updraft):
+            return
+        
+        # Met data altitudes change if either pressure or temperature are updated, in theory
+        # In practice we only allow pressure and temperature to be set at initialization
+        # (except for the effect of changing temperature on boundary RHi)
+        update_z = first_call
+        
+        if new_p and first_call:
+            self.p_met = p_met # hPa
+        
+        # The temperature profile can only be set at 
+        # simulation start. After initialization, it
+        # is assumed that temperature is fixed.
+        if new_T and first_call:
+            self.T_met = T_met # K
+        
+        if first_call:
+            self.rhi_met = rhi_met
+        elif new_T or new_rhi:
+            # Using the temperature data at initialization, determine what the
+            # RHi at the boundary condition must be
+            update_rhi = True
+            if new_rhi and new_T:
+                # We are receiving new RHi data which has assumed a different
+                # temperature profile.
+                # Saturation vapour pressure on our grid
+                e_sat = atm_physics.p_sat_ice(self.T_met)
+
+                # Saturation vapour pressure used to calculate the new RHi
+                e_sat_update = atm_physics.p_sat_ice(T_met)
+                
+                # New RHi will reflect the water mass mixing ratio at the
+                # boundary, which is proportional to RHi * saturation pressure
+                q_boundary = rhi_met * e_sat_update
+                self.rhi_met = q_new / e_sat
+            elif new_T:
+                # Temperature changed, but boundary RHi did not. This is an
+                # odd case; it is interpreted as meaning that the mass
+                # mixing ratio has stayed the same but the temperature has
+                # changed.
+                # Saturation vapour pressure on our grid
+                e_sat = atm_physics.p_sat_ice(self.T_met)
+
+                # Saturation vapour pressure used to calculate the new RHi
+                e_sat_update = atm_physics.p_sat_ice(T_met)
+                
+                # RHi * p_sat ~ mass mixing ratio of water vapour
+                q = self.rhi_met * e_sat
+                self.rhi_met = q / e_sat_update
+            elif new_rhi:
+                # RHi has changed without temperature changing. This is
+                # the simplest case.
+                self.rhi_met = rhi_met
         
         # Estimate the altitude of each pressure mid-point in the met data
-        self.estimate_met_data_altitudes()
+        if update_z:
+            self.estimate_met_data_altitudes()
         
         # Set the wind velocities according to the meteorology
-        n_met = p_met.size
-        if wind_met is None:
-            assert shear_met is not None, 'Either shear or wind must be provided'
-            # If this is a constant shear field, that's straight-forward
-            if np.isscalar(shear_met):
-                self.wind_edge_met = self.y_edge_met * shear_met
+        if update_shear or update_z:
+            n_met = p_met.size
+            if wind_met is None:
+                assert shear_met is not None, 'Either shear or wind must be provided'
+                # If this is a constant shear field, that's straight-forward
+                if np.isscalar(shear_met):
+                    self.wind_edge_met = self.y_edge_met * shear_met
+                else:
+                    assert shear_met.size == n_met, 'Must have one shear value per altitude'
+                    delta_wind = shear_met * np.diff(self.y_edge_met)
+                    self.wind_edge_met = np.zeros(n_met+1)
+                    self.wind_edge_met[1:] = np.cumsum(delta_wind)
             else:
-                assert shear_met.size == n_met, 'Must have one shear value per altitude'
-                delta_wind = shear_met * np.diff(self.y_edge_met)
-                self.wind_edge_met = np.zeros(n_met+1)
-                self.wind_edge_met[1:] = np.cumsum(delta_wind)
-        else:
-            # Simple interpolation is fine
-            self.wind_edge_met = np.interp(self.y_edge_met,self.y_met,wind_met)
-        
-        # Make it so that wind velocities are zero at the emission altitude
-        self.wind_edge_met -= self.wind_sample(0)
+                # Simple interpolation is fine
+                self.wind_edge_met = np.interp(self.y_edge_met,self.y_met,wind_met)
+
+            # Make it so that wind velocities are zero at the emission altitude
+            self.wind_edge_met -= self.wind_sample(0)
         
         # Calculate properties on the model grid now that the meteorology has been updated
-        self.updraft_cm_s = updraft_cm_s
-        self.regenerate_profiles()
+        if update_updraft:
+            self.updraft_cm_s = updraft_cm_s
+        
+        self.regenerate_profiles(update_p=first_call,update_T=first_call,update_rhi=(new_T or new_rhi or first_call))
 
         if first_call:
             self.h2o_molec_density = self.h2o_molec_density_background.copy()
         self.reset_rhi()
     
-    def regenerate_profiles(self):
+    def regenerate_profiles(self,update_p=True,update_T=True,update_rhi=True):
         # Recalculate the vertical profiles
         # Assume that at this point y-edge is set
-        self.set_pressures() # creates self.p_edge in hPa
-        self.set_temperatures()
-        self.set_densities() # creates air mass and number densities per grid cell in kg/m3 and molec/cm3 respectively
-        self.grid.y_mid = self.pressures_to_altitudes(self.p_mid * 1.0e2)
+        if update_p or update_T:
+            self.set_pressures() # creates self.p_edge in hPa
+            self.set_temperatures()
+            self.set_densities() # creates air mass and number densities per grid cell in kg/m3 and molec/cm3 respectively
+            self.grid.y_mid = self.pressures_to_altitudes(self.p_mid * 1.0e2)
 
-        # Get the water vapor saturation pressure in each grid cell
-        self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
+            # Get the water vapor saturation pressure in each grid cell
+            self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
         
-        # Store a copy of the vertical profile so that we can expand the grid
-        # without recalculating everything
-        new_h2o_1D = self.h2o_1D_initial.copy()
-        self.h2o_1D = new_h2o_1D
-        self.h2o_molec_density_background = np.tile(new_h2o_1D[:,None],
-                                                    (1,self.grid.nx))
+        if update_rhi or update_p or update_T:
+            # Store a copy of the vertical profile so that we can expand the grid
+            # without recalculating everything
+            new_h2o_1D = self.h2o_1D_initial.copy()
+            self.h2o_1D = new_h2o_1D
+            self.h2o_molec_density_background = np.tile(new_h2o_1D[:,None],
+                                                        (1,self.grid.nx))
         
         # Convert from cm/s (updraft) to Pa/s
         self.omega = self.updraft_to_omega(self.updraft_cm_s)
@@ -390,6 +467,7 @@ class met_obj:
             expanded = np.zeros(nx+2)
             beta_param = self.eddy_diffusivity * dt / (dx*dx)
             assert beta_param < 0.5, f'Diffusion not numerically stable (K*dt/(dx*dx) = {beta:0.3f} >= 0.5). Increase dx or decrease dt.'
+        h2o_bc = self.h2o_1D_initial
         for i_y in range(self.grid.ny):
             old_h2o = self.h2o_molec_density[i_y,:]
             new_h2o = np.zeros(nx)
@@ -405,8 +483,8 @@ class met_obj:
             # Apply boundary condition
             chi_imn = np.roll(old_h2o,n)
             chi_imnp1 = np.roll(old_h2o,n+1)
-            chi_imn[:n] = old_h2o[0]
-            chi_imnp1[:(n+1)] = old_h2o[0]            
+            chi_imn[:n] = h2o_bc[i_y]
+            chi_imnp1[:(n+1)] = h2o_bc[i_y]
             new_h2o = chi_imn * (1.0 - x_rem) + chi_imnp1 * x_rem
             if apply_diffusion:
                 # Set boundary condition at the edges
