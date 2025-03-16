@@ -6,7 +6,7 @@
 # If you want to use the program, please contact: simon.unterstrasser@dlr.de
 
 # Modified by S.D.Eastham with permission. All originally-defined functions are identical to the original
-# code, but with some additional helper function.
+# code, but with some additional helper functions.
 
 import numpy as np
 
