@@ -132,9 +132,10 @@ class met_obj:
     
     def pressures_to_altitudes(self,p):
         # Expects pressure to be in Pa
-        return (self.T_ref/self.lapse_m) * (np.power(
-                p/(100.0*self.p_ref),-1.0*R_universal*self.lapse_m/
-                (molar_mass_air * g0)) - 1)
+        return -1.0 * atm_physics.hydrostatic_delta_z(self.lapse_m,self.T_ref,self.p_ref*100.0,p)
+        #return (self.T_ref/self.lapse_m) * (np.power(
+        #        p/(100.0*self.p_ref),-1.0*R_universal*self.lapse_m/
+        #        (molar_mass_air * g0)) - 1)
 
     # Sanity checks
     def check_altitudes(self):
@@ -142,14 +143,16 @@ class met_obj:
         return self.pressures_to_altitudes(self.p_edge * 100.0)
     
     # Ways to get properties at given altitudes    
-    # MET ASSUMPTION: Constant shear
     def pressure_sample(self,y):
         # Returns pressures in hPa
-        return self.p_ref * np.power(1.0 + (self.lapse_m * y / self.T_ref),
-                                     -1.0 * molar_mass_air * g0 /
-                                     (R_universal * self.lapse_m))
+        # Where lapse rate is almost zero, need to use limiting form of pressure calculation
+        if np.abs(self.lapse_m) < 1.0e-10:
+            return self.p_ref * np.exp(-1.0 * g0 * molar_mass_air * y / (R_universal * self.T_ref))
+        else:
+            return self.p_ref * np.power(1.0 + (self.lapse_m * y / self.T_ref),
+                                         -1.0 * molar_mass_air * g0 /
+                                         (R_universal * self.lapse_m))
 
-    # MET ASSUMPTION: Fixed lapse rate
     def temperature_sample(self,y):
         # Temperature as a function of altitude
         return self.T_ref + (self.lapse_m * y)

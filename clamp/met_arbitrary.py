@@ -7,19 +7,6 @@ from clamp.grid import grid_obj
 import atmos_isa_mini as isa # International Standard Atmosphere
 from datetime import datetime, timedelta
 
-__hydro_const = (R_universal/molar_mass_air)/g0
-def hydrostatic_delta_z(lapse,T,p_ref,p_targ):
-    # Given a lapse rate, calculates the distance from the reference point to the given pressure
-    # Lapse rate is in K/m. If the target pressure is greater than the reference pressure the
-    # result will be positive. NB: The "reference" pressure here means the pressure given at the
-    # mid-point of the cell, and is NOT the simulation reference pressure.
-    # Units are K/m, K, Pa, Pa (strictly for pressure we only care about ratio - units unimportant)
-    if (np.abs(lapse)<1.0e-10):
-        # Solution in the limit dT/dz --> 0.0
-        return -1.0*T*__hydro_const*np.log(p_ref/p_targ)
-    else:
-        return (T/lapse)*(1.0 - np.power(p_ref/p_targ,lapse*__hydro_const))
-
 class met_obj:
     # Assume we are being given a vertical profile, with quantities defined at a series of pressures
     def __init__(self,grid: grid_obj,p_emit,p_met,T_met,rhi_met,shear_met = None,wind_met = None,updraft_cm_s=0.0, t_init: datetime=None, horizontal_eddy_diffusivity: float=10.0):
@@ -242,14 +229,14 @@ class met_obj:
             # and above the cell mid-point
             lapse_lower = lapse_met[i]
             lapse_upper = lapse_met[i+1]
-            dy_lower = hydrostatic_delta_z(lapse_lower,T_mid,p_mid,p_base)
-            dy_upper = -1.0*hydrostatic_delta_z(lapse_upper,T_mid,p_mid,p_ceil)
+            dy_lower = atm_physics.hydrostatic_delta_z(lapse_lower,T_mid,p_mid,p_base)
+            dy_upper = -1.0*atm_physics.hydrostatic_delta_z(lapse_upper,T_mid,p_mid,p_ceil)
             y_met[i] = lower_edge + dy_lower
             if (not y_emit_found) and (p_base >= p_emit) and (p_ceil < p_emit):
                 if p_emit > p_mid:
-                    y_offset = lower_edge + hydrostatic_delta_z(lapse_lower,T_mid,p_mid,p_emit)
+                    y_offset = lower_edge + atm_physics.hydrostatic_delta_z(lapse_lower,T_mid,p_mid,p_emit)
                 else:
-                    y_offset = lower_edge + dy_lower - hydrostatic_delta_z(lapse_upper,T_mid,p_mid,p_emit)
+                    y_offset = lower_edge + dy_lower - atm_physics.hydrostatic_delta_z(lapse_upper,T_mid,p_mid,p_emit)
                 y_emit_found = True
             lower_edge += (dy_lower + dy_upper)
             y_edge_met[i+1] = lower_edge
@@ -342,7 +329,7 @@ class met_obj:
             else:
                 # We are in the upper half
                 lapse = lapse_met[i_met+1]
-            dz = hydrostatic_delta_z(lapse,T_mid,p_mid,p_targ)
+            dz = atm_physics.hydrostatic_delta_z(lapse,T_mid,p_mid,p_targ)
             y = y_met[i_met] - dz
             y_out[sort_order[i_out]] = y
         return y_out

@@ -84,3 +84,16 @@ def slip_correction_kn(knudsen_number: float) -> float:
     B = 0.42
     C = 9.87
     return 1.0 + knudsen_number * (A + B * np.exp(-1.0 * C / knudsen_number))
+
+__hydro_const = (R_universal/molar_mass_air)/g0
+def hydrostatic_delta_z(lapse,T,p_ref,p_targ):
+    # Given a lapse rate, calculates the distance from the reference point to the given pressure
+    # Lapse rate is in K/m. If the target pressure is greater than the reference pressure the
+    # result will be positive. NB: The "reference" pressure here means the pressure given at the
+    # mid-point of the cell, and is NOT the simulation reference pressure.
+    # Units are K/m, K, Pa, Pa (strictly for pressure we only care about ratio - units unimportant)
+    if (np.abs(lapse)<1.0e-10):
+        # Solution in the limit dT/dz --> 0.0
+        return -1.0*T*__hydro_const*np.log(p_ref/p_targ)
+    else:
+        return (T/lapse)*(1.0 - np.power(p_ref/p_targ,lapse*__hydro_const))
