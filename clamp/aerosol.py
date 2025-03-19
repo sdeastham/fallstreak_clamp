@@ -8,7 +8,7 @@ R_water = R_universal / molar_mass_water
 # Explicitly simulate crystal clusters
 class aerosol:
     def __init__(self,n_crystals=int(1e9),plume_width=60,plume_depth=500,n_clusters=1e3,r_init=1.0e-9,
-                 y_boundary=-np.inf,rng=None,use_kelvin_effect=False,
+                 y_boundary=-np.inf,rng=None,use_kelvin_effect=False,allow_settling=True,mesh_init=False,
                  n_clusters_max=1e5,**kwargs):
         # Kelvin effect is off by default as it matters most:
         #  a) during vortex sinking; and
@@ -32,6 +32,22 @@ class aerosol:
         # Store for later use
         self.rng = rng
         
+        # For testing only
+        self.allow_settling = allow_settling
+        
+        # Should points be evenly (True) or randomly (False) spread?
+        if mesh_init:
+            # Need to slightly adjust the number of clusters if not a perfect square
+            nxny = int(round(np.sqrt(n_clusters)))
+            n_clusters = int(nxny*nxny)
+            spacing = np.linspace(0,1,nxny)
+            x_norm, y_norm = np.meshgrid(spacing,spacing)
+            x_norm = x_norm.flatten()
+            y_norm = y_norm.flatten()
+        else: 
+            x_norm = rng.random(int(n_clusters))
+            y_norm = rng.random(int(n_clusters))
+        
         cluster_size = n_crystals/n_clusters
         n_clusters_max_int = int(max(n_clusters,n_clusters_max))
         n_clusters_init_int = int(n_clusters)
@@ -42,8 +58,10 @@ class aerosol:
         self.crystals_per_cluster = np.zeros(n_clusters_init_int) + cluster_size
         
         self.radius = np.zeros(n_clusters_init_int) + r_init # 1 nm initial size
-        self.x = (rng.random(n_clusters_init_int) - 0.5) * plume_width
-        self.y = (rng.random(n_clusters_init_int) - 1.0) * plume_depth
+        
+        # Assign the cluster initial locations
+        self.x = (x_norm - 0.5) * plume_width # Evenly distributed either side of zero
+        self.y = (y_norm - 1.0) * plume_depth # Start from flight altitude
         
         # Aerosol which goes below this point is treated as instantly evaporated
         self.y_boundary = y_boundary
@@ -93,7 +111,9 @@ class aerosol:
             return
         if recompute_v:
             self.v = self.calc_fall_speed(met)
-        self.y -= self.v*dt
+        # Check here so that v is still recomputed
+        if self.allow_settling:
+            self.y -= self.v*dt
     
     def advect(self,met,dt):
         if self.n_clusters <= 0:
@@ -552,13 +572,22 @@ class aerosol_tri(aerosol):
 import scipy.integrate as sci_int
 class aerosol_air_share(aerosol_tri):
     # This version of the class allows for air to be shared between clusters
-    def __init__(self,*args,ode_solver='RK23',ode_atol=None,ode_rtol=None,assignment_approach: int=2,**kwargs):
+    def __init__(self,*args,ode_solver='RK23',ode_atol=None,ode_rtol=None,assignment_approach: int=2,yx_scaling: float=5.0,**kwargs):
         super().__init__(*args,**kwargs)
         self.assignment_approach = assignment_approach # Exclusive assignment, nearest-neighbour
         self.ode_solver = ode_solver # Recommend either RK23 or RK45
         self.ode_modifiers = []
         self.ode_atol = ode_atol
         self.ode_rtol = ode_rtol
+        
+        # yx_scaling dictates how much more we care about y separation than x separation
+        # if yx_scaling is 1, then we weight them equally. However, if (say) yx_scaling
+        # is 2, then a separation of 20 m vertically is treated as equivalent to a 
+        # separation of 40 m horizontally. This biases the grid assignment to encourage
+        # formation of layers, on the basis that conditions are more likely to be
+        # homogeneous in the x-direction.
+        self.yx_scaling = yx_scaling
+        
         # To avoid recomputation...
         self.__iwc_grid = None
         self.__r_grid = None
@@ -925,7 +954,7 @@ class aerosol_air_share(aerosol_tri):
         return cluster_array, idx_1d_unique
         
 class aerosol_nn_split(aerosol_air_share):
-    def __init__(self,*args,max_separation: float=np.inf,share_limit=None,yx_scaling: float=5,**kwargs):
+    def __init__(self,*args,max_separation: float=np.inf,share_limit=None,**kwargs):
         # max_separation is the maximum distance two points can be apart
         # before void filling will be activated. Void filling adds new
         # superparticles at the centers of grid cells which do not contain
@@ -935,12 +964,6 @@ class aerosol_nn_split(aerosol_air_share):
         self.fill_voids = (max_separation is not None) and (not np.isinf(max_separation))
         self.merge_groups = (share_limit is not None) and (not np.isinf(share_limit))
         self.max_create_rate = np.inf # Maximum number of new superparticles per second
-        # yx_scaling dictates how much more we care about y separation than x separation
-        # if yx_scaling is 1, then we weight them equally. However, if (say) yx_scaling
-        # is 2, then a separation of 20 m vertically is treated as equivalent to a 
-        # separation of 40 m horizontally. A good value might be 10; this could help in
-        # filling gaps vertically.
-        self.yx_scaling = yx_scaling
         super().__init__(*args,**kwargs)
     
     def grow(self,met,dt):
