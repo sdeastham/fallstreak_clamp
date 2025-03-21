@@ -9,7 +9,7 @@ R_water = R_universal / molar_mass_water
 class aerosol:
     def __init__(self,n_crystals=int(1e9),plume_width=60,plume_depth=500,n_clusters=1e3,r_init=1.0e-9,
                  y_boundary=-np.inf,rng=None,use_kelvin_effect=False,allow_settling=True,mesh_init=False,
-                 n_clusters_max=1e5,**kwargs):
+                 n_clusters_max=1e5,habit='droxtal',**kwargs):
         # Kelvin effect is off by default as it matters most:
         #  a) during vortex sinking; and
         #  b) when particles compete in late contrail life.
@@ -68,7 +68,7 @@ class aerosol:
         
         # Track the next available index for point insertion
         self.n_spawned = n_clusters_init_int
-
+        
         # Keep these for future reference
         self.n_clusters_max = n_clusters_max_int
         self.n_clusters_initial = n_clusters_init_int
@@ -76,10 +76,54 @@ class aerosol:
         self.y_init = self.y.copy()
         self.kelvin_effect = use_kelvin_effect
         self.share_saturation = True
+        
+        # Indices indicating which velocity calculation to use
+        self.id_stokes = 0
+        self.id_heymsfield = 1
+        self.velocity_calculation = self.id_stokes
+        
+        # Set the habit for fall speed and growth calculations
+        self.update_habit(habit)
     
     def clear(self):
         # Gets overridden by subclasses
         return
+    
+    def update_habit(self,habit,aux_factor=None):
+        habit_l = habit.lower()
+        if habit_l == 'droxtal':
+            # Treat droxtals like spheres
+            self.capacitance_factor = 1.0
+            self.velocity_calculation = self.id_stokes
+            self.aspect_ratio = 1.0
+            self.max_radius_factor = 1.0
+        elif habit_l == 'sphere':
+            self.capacitance_factor = 1.0
+            self.velocity_calculation = self.id_stokes
+            self.aspect_ratio = 1.0
+            self.max_radius_factor = 1.0
+        elif habit_l == 'hex_column':
+            # Need the aspect ratio A = L/2a (where a is the
+            # half-width of the column and L is the length)
+            A = np.nan if aux_factor is None else aux_factor
+            # First need to convert the effective radius of the crystal as a 
+            # sphere into the face half-width "a". This is obviously a function
+            # of A, the aspect ratio.
+            radius_conversion = np.cbrt(4.0*np.pi/(9.0*np.sqrt(3)*A))
+            # Formula is Eqn 3 of Westbrook et al. 2008 (https://doi.org/10.1175/2007JAS2315.1)
+            self.capacitance_factor = radius_conversion*0.58*(1.0+0.95*np.power(A,0.75))
+            self.velocity_calculation = self.id_heymsfield
+            self.aspect_ratio = A
+            self.max_radius_factor = 1.0
+            raise ValueError(f'Habit "{habit}" lacks aspect ratio and max radius data')
+        elif habit_l == 'plate':
+            self.capacitance_factor = 2.0/np.pi
+            self.velocity_calculation = self.id_heymsfield
+            self.aspect_ratio = np.nan
+            self.max_radius_factor = np.nan
+            raise ValueError(f'Habit "{habit}" lacks aspect ratio and max radius data')
+        else:
+            raise ValueError(f'Habit {habit} not recognized.')
     
     @property
     def mass(self):
@@ -107,7 +151,12 @@ class aerosol:
         T = met.temperature_sample(self.y)
         rho = met.density_sample(self.y,T=T,p=None)
         dyn_visc = met.viscosity_sample(self.y,T)
-        v = atm_physics.stokes_fall_speed(T,dyn_visc,self.radius,rho,self.density)
+        if self.velocity_calculation == self.id_stokes:
+            v = atm_physics.stokes_fall_speed(T,dyn_visc,self.radius,rho,self.density)
+        elif self.velocity_calculations == self.id_heymsfield:
+            v = atm_physics.heymsfield_fall_speed(T,dyn_visc,self.mass,self.radius*self.max_radius_factor,rho,self.crystal_aspect_ratio)
+        else:
+            raise ValueError('Unknown velocity calculation.')
         return v
     
     def settle(self,met,dt,recompute_v=True):

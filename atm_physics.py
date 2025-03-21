@@ -75,6 +75,16 @@ def stokes_fall_speed(T,dyn_visc,radius,air_density,ice_density=997.0):
     return (2.0 * radius * radius * (ice_density - air_density) * g0 /
             (9.0 * dyn_visc))
 
+def heymsfield_fall_speed(T,dyn_visc,mass,max_radius,air_density,aspect_ratio,delta_0=8.0,C_0=0.35):
+    # Taken from Heymsfield and Westfield 2010
+    # DOI: https://doi.org/10.1175/2010JAS3379.1
+    # The max_radius is NOT the effective radius. It is instead the maximum dimension
+    # of the particle's projection normal to the direction of fall
+    best_number = air_density * 8.0 * mass * g0 / (dyn_visc * dyn_visc * np.pi * np.sqrt(aspect_ratio))
+    re_factor = np.sqrt(1.0 + (4.0 * np.sqrt(best_number)/(detlta_0*delta_0*np.sqrt(C_0)))) - 1.0
+    reynolds_number = (delta_0*delta_0/4.0) * re_factor * re_factor
+    return dyn_visc * reynolds_number / (air_density * 2.0 * max_radius)
+
 def slip_correction(T: float, p: float, r: float) -> float:
     kn = mean_free_path(T,p) / r
     return slip_correction_kn(kn)
