@@ -41,6 +41,7 @@ class history_data_obj:
         self.store_rhi = 'rhi_grid' in self.vars_2d_variable
         self.store_ndens = 'ndens_grid' in self.vars_2d_variable
         self.store_radius = 'r_grid' in self.vars_2d_variable
+        self.store_area = 'area_grid' in self.vars_2d_variable
     
     # Define a special property which only returns
     # time (t) up to the latest stored value
@@ -61,7 +62,7 @@ class history_data_obj:
         self.t[i] = t
         self.mass[i] = np.sum(aerosol_pop.cluster_mass) # kg ice/m
         self.n_total[i] = np.sum(aerosol_pop.crystals_per_cluster) # #/m
-        self.area[i] = aerosol_pop.surface_area # m2
+        self.area[i] = aerosol_pop.surface_area_total # m2
 
         grid = met.grid
         # Variable-size 1D variables
@@ -78,6 +79,8 @@ class history_data_obj:
             self.ndens_grid.append(aerosol_pop.map_to_number_density(grid))
         if self.store_radius:
             self.r_grid.append(aerosol_pop.map_to_radius_grid(grid))
+        if self.store_area:
+            self.area_grid.append(aerosol_pop.map_to_area_grid(grid))
             
         # Point-size variables
         if self.store_point_timeseries:
@@ -177,6 +180,9 @@ class history_data_obj:
     def animate_radius(self,*args,**kwargs):
         return self.animate_gridded('radius',*args,**kwargs)
     
+    def animate_area(self,*args,**kwargs):
+        return self.animate_gridded('area',*args,**kwargs)
+    
     def animate_gridded(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False,regrid=False,ax=None):
         import matplotlib.pyplot as plt
         import matplotlib.animation
@@ -195,6 +201,13 @@ class history_data_obj:
             mult = 1.0e6
             clim_min = 0
             label = 'Radius, µm'
+        elif quantity.lower() == 'area':
+            data = self.area_grid
+            mult = 1.0e4
+            clim_min = 0
+            label = 'Surface area, cm$^2$/m$^3$'
+        else:
+            raise ValueError(f'Quantity {quantity} not recognized.')
         
         im_args = {}
         if clim is None:

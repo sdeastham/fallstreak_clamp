@@ -94,9 +94,13 @@ class aerosol:
     
     @property
     def surface_area(self):
-        # total surface area of crystals in m2
+        # surface area of crystals in m2, by cluster
         r = self.radius
-        return 4.0 * np.pi * np.sum(r*r*self.crystals_per_cluster)
+        return 4.0 * np.pi * r * r * self.crystals_per_cluster
+    
+    @property
+    def surface_area_total(self):
+        return np.sum(self.surface_area)
     
     # Methods
     def calc_fall_speed(self,met):
@@ -592,6 +596,7 @@ class aerosol_air_share(aerosol_tri):
         self.__iwc_grid = None
         self.__r_grid = None
         self.__number_density = None
+        self.__area_grid = None
         self.__cell_assignments = None
         self.__idx_1d_unique = None
     
@@ -600,6 +605,7 @@ class aerosol_air_share(aerosol_tri):
         self.__iwc_grid = None
         self.__number_density = None
         self.__r_grid = None
+        self.__area_grid = None
         self.__cell_assignments = None
         self.__idx_1d_unique = None
     
@@ -620,6 +626,22 @@ class aerosol_air_share(aerosol_tri):
                 cluster_area = np.matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
                 self.__iwc_grid.ravel()[idx_1d_unique] = np.matmul(cell_assignments.transpose(),self.cluster_mass/cluster_area)
         return self.__iwc_grid
+    
+    def map_to_area_grid(self,grid):
+        # Returns crystal surface area, gridded, in m2/m3
+        if self.__area_grid is None:
+            self.__area_grid = np.zeros((grid.shape))
+            # No assignment if we're down to 2 clusters (no hull!)
+            if self.n_clusters >= 3:
+                if self.__cell_assignments is None:
+                    cell_assignments, idx_1d_unique = self.assign_cells(grid,approach=self.assignment_approach)
+                else:
+                    cell_assignments = self.__cell_assignments
+                    idx_1d_unique = self.__idx_1d_unique
+                area_1d = grid.area.ravel()[idx_1d_unique]
+                cluster_area = np.matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
+                self.__area_grid.ravel()[idx_1d_unique] = np.matmul(cell_assignments.transpose(),self.surface_area/cluster_area)
+        return self.__area_grid
     
     def map_to_number_density(self,grid):
         # Returns number density, gridded, in #/m3
