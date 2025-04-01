@@ -71,7 +71,7 @@ def run_test(n_tests,default_clamp_opts,aero_defaults,rng_seeds,
         # Run (and time!) the simulation
         try:
             t_start = time()
-            simulator.run_case(n_hours=n_hours,dt_store=max(300,clamp_opts['time_step']),verbose=False)
+            simulator.run_case(n_seconds=3600*n_hours,dt_store=max(300,clamp_opts['time_step']),verbose=False)
             t_stop = time()
         except:
             msg = f'Simulation failed: {option_name} = {option_value}, test {i_test:d}'
@@ -116,7 +116,7 @@ def run_single_case(options,option_name,default_clamp_opts,aero_defaults,rng_see
             np.savez(f_out,mini_data,option_name=option_name,option_value=option_value,is_default=(i_opt == 0))
     return len(option_vec)
    
-def run_option_set(set_name,requested_options=None,n_tests=5):
+def run_option_set(set_name,requested_options=None,n_tests=5,output_root=None):
     # Set name should be "convergence" or another option (see below)
     # Requested options should be a list of integers, or None
     
@@ -157,6 +157,8 @@ def run_option_set(set_name,requested_options=None,n_tests=5):
     if requested_options is None:
         requested_options = range(len(master_options))
     
+    output_dir = os.path.join(output_root,output_dir)
+
     # First, generate a default set of layer options based on U&G2010
     # https://acp.copernicus.org/articles/10/2017/2010/
     
@@ -233,4 +235,9 @@ def run_option_set(set_name,requested_options=None,n_tests=5):
 
 if __name__ == '__main__':
     from sys import argv
-    run_option_set(argv[1],[int(x)-1 for x in argv[2:]])
+    # Arguments should be:
+    # --> Directory to output to
+    # --> convergence OR meteorology
+    # --> List of options (if provided)
+    option_list = None if len(argv) < 4 else [int(x)-1 for x in argv[3:]]
+    run_option_set(argv[2],option_list,output_root=argv[1])
