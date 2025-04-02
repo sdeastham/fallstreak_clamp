@@ -91,6 +91,9 @@ class simulator_obj:
         self.adaptive_grid = nx_max > 0
         self.nx_max = nx_max
         
+        # Use this during history object initialization
+        self.store_point_timeseries = store_point_timeseries
+        
     def advance(self,dt=None,subcycle=True,extension_factor=5.0):
         if dt is None:
             dt = self.dt_default
@@ -209,7 +212,7 @@ class simulator_obj:
         # Set up the storage object if it doesn't already exist
         if self.history is None:
             n_store = int(np.ceil(n_seconds/dt_store))
-            self.history = history_data_obj(self.aerosol,store_point_timeseries=True,gridded_vars=self.gridded_vars,n_t=n_store+1)
+            self.history = history_data_obj(self.aerosol,store_point_timeseries=self.store_point_timeseries,gridded_vars=self.gridded_vars,n_t=n_store+1)
             self.history.store(self.t,self.aerosol,self.met)
             self.next_store += dt_store
         

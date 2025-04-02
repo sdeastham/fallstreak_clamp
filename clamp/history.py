@@ -43,6 +43,10 @@ class history_data_obj:
         self.store_radius = 'r_grid' in self.vars_2d_variable
         self.store_area = 'area_grid' in self.vars_2d_variable
     
+    @property
+    def store_2d(self):
+        return len(self.vars_2d_variable) > 0
+    
     # Define a special property which only returns
     # time (t) up to the latest stored value
     @property
@@ -66,21 +70,21 @@ class history_data_obj:
 
         grid = met.grid
         # Variable-size 1D variables
-        if self.store_iwc or self.store_rhi or self.store_ndens or self.store_radius:
+        if self.store_2d:
             self.x_edge.append(grid.x_edge.copy())
             self.y_edge.append(grid.y_edge.copy())
         
-        # Variable-size 2D variables
-        if self.store_iwc:
-            self.iwc_grid.append(aerosol_pop.map_to_iwc(grid))
-        if self.store_rhi:
-            self.rhi_grid.append(met.relative_humidity_ice.copy())
-        if self.store_ndens:
-            self.ndens_grid.append(aerosol_pop.map_to_number_density(grid))
-        if self.store_radius:
-            self.r_grid.append(aerosol_pop.map_to_radius_grid(grid))
-        if self.store_area:
-            self.area_grid.append(aerosol_pop.map_to_area_grid(grid))
+            # Variable-size 2D variables
+            if self.store_iwc:
+                self.iwc_grid.append(aerosol_pop.map_to_iwc(grid))
+            if self.store_rhi:
+                self.rhi_grid.append(met.relative_humidity_ice.copy())
+            if self.store_ndens:
+                self.ndens_grid.append(aerosol_pop.map_to_number_density(grid))
+            if self.store_radius:
+                self.r_grid.append(aerosol_pop.map_to_radius_grid(grid))
+            if self.store_area:
+                self.area_grid.append(aerosol_pop.map_to_area_grid(grid))
             
         # Point-size variables
         if self.store_point_timeseries:
