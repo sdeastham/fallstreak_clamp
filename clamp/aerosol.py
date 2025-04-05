@@ -48,6 +48,7 @@ class aerosol:
             x_norm = rng.random(int(n_clusters))
             y_norm = rng.random(int(n_clusters))
         
+        # Ice crystals per meter represented by each cluster
         cluster_size = n_crystals/n_clusters
         n_clusters_max_int = int(max(n_clusters,n_clusters_max))
         n_clusters_init_int = int(n_clusters)

@@ -257,6 +257,11 @@ class met_obj:
         self.__rhi = None
 
     def apply_updraft(self,dt):
+        # For now, we assume that when the updraft velocity is
+        # applied the temperature is changed according to the lapse
+        # rate. This is not the only option - we could also
+        # assume the updraft manifests as an adiabatic expansion
+        # of the air.
         old_molec_density = self.air_molec_density_2D.copy()
         # Total pressure change in Pa
         dp = self.omega * dt
@@ -453,7 +458,11 @@ class met_obj:
         if apply_diffusion:
             expanded = np.zeros(nx+2)
             beta_param = self.eddy_diffusivity * dt / (dx*dx)
-            assert beta_param < 0.5, f'Diffusion not numerically stable (K*dt/(dx*dx) = {beta:0.3f} >= 0.5). Increase dx or decrease dt.'
+            n_diffusion_substeps = 1
+            if beta_param >= 0.5:
+                n_diffusion_substeps = int(np.ceil(beta_param / 0.5))
+                beta_param /= n_diffusion_substeps
+            #assert beta_param < 0.5, f'Diffusion not numerically stable (K*dt/(dx*dx) = {beta:0.3f} >= 0.5). Increase dx or decrease dt.'
         h2o_bc = self.h2o_1D_initial
         for i_y in range(self.grid.ny):
             old_h2o = self.h2o_molec_density[i_y,:]
@@ -474,12 +483,13 @@ class met_obj:
             chi_imnp1[:(n+1)] = h2o_bc[i_y]
             new_h2o = chi_imn * (1.0 - x_rem) + chi_imnp1 * x_rem
             if apply_diffusion:
-                # Set boundary condition at the edges
-                expanded[0]  = old_h2o[0]
-                expanded[-1] = old_h2o[-1]
-                expanded[1:-1] = new_h2o
-                # Use FCTS scheme
-                new_h2o += beta_param * (expanded[:-2] + expanded[2:] - 2.0 * new_h2o)
+                for i_substep in range(n_diffusion_substeps):
+                    # Set boundary condition at the edges
+                    expanded[0]  = old_h2o[0]
+                    expanded[-1] = old_h2o[-1]
+                    expanded[1:-1] = new_h2o
+                    # Use FCTS scheme
+                    new_h2o += beta_param * (expanded[:-2] + expanded[2:] - 2.0 * new_h2o)
             if flip_adv:
                 self.h2o_molec_density[i_y,:] = np.flip(new_h2o).copy()
             else:

@@ -42,3 +42,11 @@ class grid_obj:
         self.area = np.zeros(self.shape)
         for i_y in range(self.ny):
             self.area[i_y,:] = self.dx * self.dy_vec[i_y]
+    
+    def scale_x(self,scale_factor):
+        # Horizontally scale the grid. This can represent e.g. segment stretch.
+        self.dx *= scale_factor
+        self.x_edge *= scale_factor
+        self.dx_vec *= scale_factor
+        self.x_mid *= scale_factor
+        self.update_2d()

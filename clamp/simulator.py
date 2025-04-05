@@ -49,7 +49,7 @@ class simulator_obj:
     def __init__(self,grid_opts,met_opts,aerosol_opts,rng_seed=None,dt_default: float=60.0,
                  share_initial_water=True,init_lognormal: bool=True,lognorm_standard_deviation: float=1.5,
                  store_point_timeseries: bool=False, met_type: str='layer', nx_max: int=300,
-                 gridded_vars = ['iwc','rhi'],track_boundary_rhi=False):
+                 gridded_vars = ['iwc','rhi'],track_boundary_rhi=False,segment_length=1000.0):
         if met_type == 'layer':
             from clamp.met import met_obj
         elif met_type == 'arbitrary':
@@ -91,6 +91,10 @@ class simulator_obj:
         self.adaptive_grid = nx_max > 0
         self.nx_max = nx_max
         
+        # How long is the segment we are representing, and how quickly is that changing?
+        self.segment_length = segment_length # assume 1 km
+        self.segment_stretch_rate = 0.0 # meters per second
+        
         # Use this during history object initialization
         self.store_point_timeseries = store_point_timeseries
         
@@ -128,6 +132,10 @@ class simulator_obj:
             # Horizontal advection (aerosol and water move together)
             # Includes diffusion
             self.aerosol.advect(self.met,dt)
+            if np.abs(self.segment_stretch_rate) > 0.0:
+                # By what factor has the segment length changed?
+                stretch_factor = (self.segment_stretch_rate * dt / self.segment_length) + 1.0
+                self.stretch_segment(stretch_factor)
             # Updrafts/subsidence
             if np.abs(self.met.omega) > 0:
                 # Get p at aerosol
@@ -147,19 +155,27 @@ class simulator_obj:
         self.run_fixed(*args,**kwargs)
     
     def run_evolving(self,dt_store: int=300,n_seconds: int=12*3600,verbose: bool=True,
-                     t_met=None,rhi_met=None,T_met=None,shear_met=None,updraft_met=None):
+                     t_met=None,rhi_met=None,T_met=None,shear_met=None,updraft_met=None,
+                     segment_length=None):
         # It is assumed that the met is provided on a set of n_p fixed pressure levels, and 
         # the initial conditions were supplied at simulator initialization. The number n_p
         # must be constant.
-        #   t_met       List or 1-D array of times (in seconds) since simulation start. Dimensions: [t]
-        #   rhi_met     2-D array of RHi (fraction). Dimensions: [t x n_p]
-        #   T_met       2-D array of temperature (K). Dimensions: [t x n_p]
-        #   shear_met   1-D array of shear (m/s/m). Dimensions: [t]
-        #   updraft_met 1-D array of updraft values (cm/s). Dimensions: [t]
-        # Any fields which are not supplied are simply left at their initial values.
-        prev_met = 0
+        #   t_met           List or 1-D array of times (in seconds) since simulation start. Dimensions: [t]
+        #   rhi_met         2-D array of RHi (fraction). Dimensions: [t x n_p]
+        #   T_met           2-D array of temperature (K). Dimensions: [t x n_p]
+        #   shear_met       1-D array of shear (m/s/m). Dimensions: [t]
+        #   updraft_met     1-D array of updraft values (cm/s). Dimensions: [t]
+        #   segment_length  1-D array of segment lengths (m). Dimensions: [t+1]
+        # Any fields which are not supplied are simply left at their initial values. If segment stretching
+        # is desired, we need the length at the end as well!
         t_start = self.t
         t_end = t_start + n_seconds
+        
+        if t_met is None:
+            self.run_fixed(dt_store=dt_store,n_seconds=n_seconds,verbose=verbose)
+            return
+        
+        prev_met = 0
         n_met = len(t_met)
         # Currently, changes in temperature manifest as a change in the relative
         # humidity at the boundary rather than a change in the grid temperatures.
@@ -167,6 +183,19 @@ class simulator_obj:
         evolve_rhi = rhi_met is not None
         evolve_shear = shear_met is not None
         evolve_updraft = updraft_met is not None
+        evolve_met = evolve_T or evolve_rhi or evolve_shear or evolve_updraft
+        evolve_length = segment_length is not None
+        
+        if evolve_length:
+            # Convert from segment lengths to stretch rates
+            # This is the rate of change of the segment length
+            # in meters per second (the rate at which the end
+            # point separation changes)
+            t_diff = np.zeros(t_met.size)
+            t_diff[:-1] = np.diff(t_met)
+            t_diff[-1] = t_end - t_met[-1]
+            stretch_m_s = np.diff(segment_length) / t_diff
+            print(stretch_m_s)
         
         def gen_args(i_met):
             met_args = {}
@@ -185,17 +214,22 @@ class simulator_obj:
         while i_met < (n_met-1) and self.t > t_met[i_met+1]:
             i_met += 1
         
+        force_update = True
+        
         # Run without interpolation (do this externally!)
         with tqdm(total=int(n_seconds),disable=not verbose,unit='s') as pbar:
             for i_met in range(prev_met,n_met):
                 # Terminate the simulation if complete
                 if self.t > 0 and self.aerosol.n_clusters == 0:
-                    pbar.update(int(t_end-self.t))
                     break
                 # Update meteorology
-                if i_met != prev_met:
-                    self.met.set_profiles(**gen_args(i_met))
+                if force_update or (i_met != prev_met):
+                    if evolve_met:
+                        self.met.set_profiles(**gen_args(i_met))
+                    if evolve_length:
+                        self.segment_stretch_rate = stretch_m_s[i_met]
                     prev_met = i_met
+                    force_update = False
                 # Run to the next met time
                 if i_met == (n_met-1):
                     # Assume last condition is held constant until the end of the simulation
@@ -207,13 +241,15 @@ class simulator_obj:
                 self.run_fixed(dt_store=dt_store,n_seconds=dt_section,verbose=False)
                 # Allow for the fact that the step may not have completed
                 pbar.update(int(self.t - t_before))
+            # Make sure the progress bar shows completion
+            pbar.update(int(t_end-self.t))
     
     def run_fixed(self,dt_store: int=300,n_seconds: int=12*3600,verbose: bool=True):
         # Set up the storage object if it doesn't already exist
         if self.history is None:
             n_store = int(np.ceil(n_seconds/dt_store))
             self.history = history_data_obj(self.aerosol,store_point_timeseries=self.store_point_timeseries,gridded_vars=self.gridded_vars,n_t=n_store+1)
-            self.history.store(self.t,self.aerosol,self.met)
+            self.history.store(self.t,self.aerosol,self.met,self.segment_length)
             self.next_store += dt_store
         
         if self.aerosol.n_clusters == 0:
@@ -227,13 +263,29 @@ class simulator_obj:
                 self.met.update_time(self.t)
                 self.advance()
                 if self.t >= self.next_store:
-                    self.history.store(self.t,self.aerosol,self.met)
+                    self.history.store(self.t,self.aerosol,self.met,self.segment_length)
                     self.next_store += dt_store
                 # Halt the simulation if no crystal clusters remain
                 if self.aerosol.n_clusters == 0:
                     pbar.update(int(run_end-t_prev))
                     break
                 pbar.update(int(self.t-t_prev))
+    
+    def stretch_segment(self,stretch_factor):
+        # Stretching should manifest as:
+        # - Horizontal contraction of the grid and particles
+        # - Reduction in particle count (as this is per meter)
+        # We assume stretch manifests in a narrowing of the contrail horizontally
+        # rather than any change in the vertical extent. This is mostly for
+        # convenience; any vertical change would imply work being done by the
+        # fluid. As such, to ensure mass continuity the horizontal contraction
+        # is just the inverse of the relative change in segment length.
+        contraction_factor = 1.0 / stretch_factor
+        self.aerosol.crystals_per_cluster *= contraction_factor
+        self.aerosol.x *= contraction_factor
+        self.met.grid.scale_x(contraction_factor)
+        # Update the stored length
+        self.segment_length *= stretch_factor
     
     def adapt_grid(self):
         # Degrade grid resolution to keep number of grid cells within
