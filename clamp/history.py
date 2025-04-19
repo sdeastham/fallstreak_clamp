@@ -15,15 +15,15 @@ class history_data_obj:
         n_pts = aerosol_pop.n_clusters_max
         
         # Registries of variables with different dimensionalities
-        self.vars_1d_variable = [] # 1D vectors which change size over time
-        self.vars_2d_variable = [] # 2D arrays which change size over time
+        self.vars_1d = [] # 1D vectors which change size over time
+        self.vars_2d = [] # 2D arrays which change size over time
         self.vars_0d = [] # Scalar - e.g. time
         self.vars_p = [] # Variables with a size of N (points)
         
         self.vars_0d += ['t','n_total','mass','area','segment_length']
-        self.vars_1d_variable += ['x_edge','y_edge']
+        self.vars_1d += ['x_edge','y_edge']
         #self.vars_2d_variable += ['rhi_grid']
-        self.vars_2d_variable += [f'{x}_grid' for x in gridded_vars]
+        self.vars_2d += [f'{x}_grid' for x in gridded_vars]
         self.store_point_timeseries = store_point_timeseries
         if self.store_point_timeseries:
             self.vars_p += ['x','y','radius','rhi']
@@ -32,20 +32,20 @@ class history_data_obj:
         
         for var in self.vars_0d:
             setattr(self,var,np.zeros(n_t) + np.nan)
-        for var in self.vars_1d_variable + self.vars_2d_variable:
+        for var in self.vars_1d + self.vars_2d:
             setattr(self,var,[])
         for var in self.vars_p:
             setattr(self,var,np.zeros((n_t,n_pts)) + np.nan)
             
-        self.store_iwc = 'iwc_grid' in self.vars_2d_variable
-        self.store_rhi = 'rhi_grid' in self.vars_2d_variable
-        self.store_ndens = 'ndens_grid' in self.vars_2d_variable
-        self.store_radius = 'r_grid' in self.vars_2d_variable
-        self.store_area = 'area_grid' in self.vars_2d_variable
+        self.store_iwc = 'iwc_grid' in self.vars_2d
+        self.store_rhi = 'rhi_grid' in self.vars_2d
+        self.store_ndens = 'ndens_grid' in self.vars_2d
+        self.store_radius = 'r_grid' in self.vars_2d
+        self.store_area = 'area_grid' in self.vars_2d
     
     @property
     def store_2d(self):
-        return len(self.vars_2d_variable) > 0
+        return len(self.vars_2d) > 0
     
     # Define a special property which only returns
     # time (t) up to the latest stored value
