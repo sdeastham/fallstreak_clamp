@@ -159,6 +159,18 @@ class history_data_obj:
         #return np.einsum('i,ij->ij',self.crystals_per_cluster,mass)
         return self.crystals_per_cluster * mass
     
+    @property
+    def mass_weighted_altitude(self):
+        weighting = self.cluster_mass
+        return np.nansum(self.y*weighting,axis=-1)/np.nansum(weighting,axis=-1)
+    
+    @property
+    def number_weighted_altitude(self):
+        # As long as crystals_per_cluster is constant, this is just the average of aerosol_y. Keeping the more complex
+        # definition to futureproof against the possibility of variable crystals per cluster
+        weighting = self.crystals_per_cluster
+        return np.nansum(self.y*weighting,axis=-1)/np.nansum(weighting,axis=-1)
+
     # Methods
     #def save(self,fname):
     #    t = np.asarray(self.t_stored)
