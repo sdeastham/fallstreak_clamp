@@ -499,7 +499,11 @@ class aerosol_tri(aerosol):
         if self.n_clusters < 3:
             return None
         if self._hull is None:
-            self._hull = scipy.spatial.ConvexHull(self.points,incremental=False)
+            try:
+                self._hull = scipy.spatial.ConvexHull(self.points,incremental=False)
+            except:
+                # Randomly perturb points if we end up with colinearity
+                self._hull = scipy.spatial.ConvexHull(self.points,incremental=False,qhull_options='QJ')
         return self._hull
     
     @property
