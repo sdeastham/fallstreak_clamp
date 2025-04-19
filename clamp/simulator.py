@@ -195,7 +195,7 @@ class simulator_obj:
             t_diff[:-1] = np.diff(t_met)
             t_diff[-1] = t_end - t_met[-1]
             stretch_m_s = np.diff(segment_length) / t_diff
-            print(stretch_m_s)
+            #print(stretch_m_s)
         
         def gen_args(i_met):
             met_args = {}
@@ -444,6 +444,7 @@ def setup_case_layer(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,nx_max=300,layer_d
     x_range = [-1500,1500]
     y_range = [min(-1.2 * layer_depth,-1*(500+layer_depth)),200]
     ei_h2o = 1.25 # kg H2O/kg water
+    # Fuel rate is kg/s
     fuel_water = ei_h2o * fuel_rate / flight_velocity
     activated_soot_ei = soot_ei*activation_fraction
     
