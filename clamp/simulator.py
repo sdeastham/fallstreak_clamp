@@ -4,8 +4,8 @@ import os
 import atm_physics
 from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
 
-#from clamp.aerosol import aerosol
-from clamp.aerosol import aerosol_nn_split as aerosol
+from clamp.aerosol import aerosol
+#from clamp.aerosol import aerosol_air_share as aerosol
 from clamp.grid import grid_obj
 from clamp.history import history_data_obj
 from clamp.contrail_properties import contrail_init
@@ -145,8 +145,6 @@ class simulator_obj:
                 self.aerosol.y = self.met.pressures_to_altitudes(p_before + delta_p)
             if self.adaptive_grid:
                 self.adapt_grid()
-            if self.aerosol.fill_voids:
-                self.aerosol.max_separation = max(self.aerosol.max_separation,self.met.grid.dx)
             #TODO: Turbulent dispersion
         self.t += dt
 
