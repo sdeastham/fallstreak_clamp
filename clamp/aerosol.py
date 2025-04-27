@@ -3,6 +3,9 @@ import os
 import atm_physics
 from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
 
+import scipy.spatial
+import matplotlib.path
+
 R_water = R_universal / molar_mass_water
 
 # Explicitly simulate crystal clusters
@@ -451,9 +454,7 @@ class aerosol:
         for x,y,m in zip(x_idx,y_idx,m_vec):
             iwc[y,x] += m
         return iwc/grid.area # kg -> kg/m3
-    
-import scipy.spatial
-import matplotlib.path
+
 class aerosol_tri(aerosol):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
@@ -802,47 +803,6 @@ class aerosol_air_share(aerosol_tri):
                                                                                   alpha_factor*cluster_mass_cbrt)
             dmdt = np.concatenate([dmdt_cells,dmdt_clusters])
             return dmdt
-        
-        def jac(t,y):
-            # Calculate the Jacobian of the system
-            # This calculation assumes that cell_assignments is only 1 or 0!
-            jac_mat = np.zeros((n_vars,n_vars))
-            
-            cluster_mass = y[n_cells:] # kg per cluster
-            cell_mass = y[:n_cells] # kg per cell
-            cluster_mass_cbrt = np.cbrt(cluster_mass)
-            
-            # Making this a bit more interpretable...
-            # supersaturation = (cell_mass * zeta_factor) - 1.0
-            
-            bmz = beta_zeta * cell_mass
-            sum_alpha_x_third = np.matmul(cell_assignments.transpose(),alpha_factor*cluster_mass_cbrt)
-            b_1mmz = beta_factor * (1.0 - cell_mass * zeta_factor)
-            # d(mass density)/d(mass)
-            alpha_over_3xi23 = alpha_factor / (3.0 * cluster_mass_cbrt * cluster_mass_cbrt)
-            
-            # Calculate d(d cell mass /dt)/d(mass)
-            for i_f in range(n_cells):
-                i_row = i_f
-                # Only non-zero value is change w.r.t. self
-                jac_mat[i_row,i_row] = -1.0 * beta_zeta[i_row] * sum_alpha_x_third[i_row]
-                local_factor = b_1mmz[i_row]
-                # Only include values where there's an assignment (could probably speed up with np.nonzero)
-                for i_x in range(self.n_clusters):
-                    i_col = n_cells + i_x
-                    if cell_assignments[i_x,i_f] > 0:
-                        jac_mat[i_row,i_col] = local_factor * alpha_over_3xi23[i_x]
-            
-            # Calculate d(d cluster mass /dt)/d(mass)
-            net_water_availability = np.matmul(cell_assignments,bmz) - B_factor
-            for i_g in range(self.n_clusters):
-                i_row = n_cells + i_g
-                for i_w in range(n_cells):
-                    i_col = i_w
-                    if cell_assignments[i_g,i_w] > 0:
-                        jac_mat[i_row,i_col] = alpha_factor[i_g] * cluster_mass_cbrt[i_g] * beta_zeta[i_w]
-                jac_mat[i_row,i_row] = alpha_over_3xi23[i_g] * net_water_availability[i_g]
-            return jac_mat
             
         solver_args = {}
         
@@ -851,34 +811,6 @@ class aerosol_air_share(aerosol_tri):
             solver_args['rtol'] = self.ode_rtol
         if self.ode_atol is not None:
             solver_args['atol'] = self.ode_atol
-        
-        # For implicit solvers, we can either provide the analytical Jacobian
-        # or use a finite-difference estimate. If the Jacobian is desired, it
-        # is advised to give the sparsity matrix which provides a significant
-        # speedup.
-        if self.ode_solver in ['Radau','BDF','LSODA']:
-            # In general, use of 
-            # Jacobian matrix (analytical or evaluated)
-            if 'jac' in self.ode_modifiers:
-                solver_args['jac'] = jac
-            elif 'fixed' in self.ode_modifiers:
-                # Use a single evaluation at the start
-                # of the step
-                solver_args['jac'] = jac(0,y)
-                j = solver_args['jac']
-            
-            # Giving the sparsity
-            if 'sparsity' in self.ode_modifiers:
-                js = np.zeros((n_vars,n_vars))
-                for i_f in range(n_cells):
-                    js[i_f,i_f] = 1
-                    js[i_f,n_cells:] = cell_assignments[:,i_f]
-
-                for i_g in range(self.n_clusters):
-                    i_row = n_cells + i_g
-                    js[i_row,i_row] = 1
-                    js[i_row,:n_cells] = cell_assignments[i_g,:]
-                solver_args['jac_sparsity'] = js
         
         solution = sci_int.solve_ivp(rhs,[0,dt],y,method=self.ode_solver,**solver_args)
         y_updated = solution['y'][:,-1]
