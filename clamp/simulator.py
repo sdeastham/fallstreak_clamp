@@ -459,6 +459,10 @@ def setup_case_layer(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,nx_max=300,layer_d
     n_crystals = activated_soot_ei * f_survival * fuel_rate / flight_velocity # crystals/m
     n_clusters = int(n_crystal_clusters) # Number of crystal clusters to track
 
+    if n_crystals <= 0.0:
+        print('Contrail did not survive vortex sinking.')
+        return None
+
     # Add fuel water and recompute r_init
     m_init = ((4.0/3.0) * np.pi * 997.0 * r_init * r_init * r_init) + (fuel_water/n_crystals)
     r_init_modified = np.cbrt(3.0*m_init/(4.0*np.pi*997.0))
