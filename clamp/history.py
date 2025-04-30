@@ -21,13 +21,13 @@ class history_data_obj:
         self.vars_p = [] # Variables with a size of N (points)
         
         self.vars_0d += ['t','n_total','mass','area','segment_length']
-        self.vars_1d += ['x_edge','y_edge']
-        #self.vars_2d_variable += ['rhi_grid']
-        self.vars_2d += [f'{x}_grid' for x in gridded_vars]
+        # Only store grid data if we want to store gridded output
+        if gridded_vars is not None and len(gridded_vars) > 0:
+            self.vars_1d += ['x_edge','y_edge']
+            self.vars_2d += [f'{x}_grid' for x in gridded_vars]
         self.store_point_timeseries = store_point_timeseries
         if self.store_point_timeseries:
             self.vars_p += ['x','y','radius','rhi']
-            #self.vars_0d += ['crystals_per_cluster']
             self.vars_p += ['crystals_per_cluster']
         
         for var in self.vars_0d:
@@ -43,7 +43,7 @@ class history_data_obj:
         self.store_radius = 'r_grid' in self.vars_2d
         self.store_area = 'area_grid' in self.vars_2d
     
-    def save(self,f):
+    def save(self,f,save_2d=True):
         # Serialize the object with just enough data to recover it
         save_dict = dict()
         for label, vec in zip(['0D','P'],[self.vars_0d,self.vars_p]):
@@ -52,12 +52,13 @@ class history_data_obj:
         n_valid = np.sum(np.logical_not(np.isnan(self.t)))
         # Ragged data needs to be specially handled. Save each sample
         # as a separate variable
-        for label, vec in zip(['1D','2D'],[self.vars_1d,self.vars_2d]):
-            for var in vec:
-                var_label = var + '__' + label + 'T'
-                all_data = getattr(self,var)
-                for i_sample in range(n_valid):
-                    save_dict[f'{var:s}__{label:s}T{i_sample:08d}'] = all_data[i_sample]
+        if save_2d:
+            for label, vec in zip(['1D','2D'],[self.vars_1d,self.vars_2d]):
+                for var in vec:
+                    var_label = var + '__' + label + 'T'
+                    all_data = getattr(self,var)
+                    for i_sample in range(n_valid):
+                        save_dict[f'{var:s}__{label:s}T{i_sample:08d}'] = all_data[i_sample]
                 
         np.savez(f,allow_pickle=False,**save_dict)
     
@@ -111,6 +112,23 @@ class history_data_obj:
                 setattr(loaded_history,var,targ_data[var])
         loaded_history.i_store = n_valid
         return loaded_history
+    
+    def quickplot(self):
+        import matplotlib.pyplot as plt
+        f, ax_arr = plt.subplots(2,2,figsize=(15,8))
+        plot_vars = ['n_total','mass','area','segment_length']
+        t = self.t/3600.0
+        for i_var, var in enumerate(plot_vars):
+            ax = ax_arr.ravel()[i_var]
+            ax.set_ylabel(var)
+            ax.set_xlim(0,max(t))
+            i_y = i_var//2
+            if i_y == 1:
+                ax.set_xlabel('Time, hours')
+            if var not in self.vars_0d:
+                continue
+            ax.plot(t,getattr(self,var))
+        return f, ax_arr
 
     @property
     def store_2d(self):

@@ -66,4 +66,4 @@ if __name__ == '__main__':
             #simulators[sim_name] = clamp.setup_case(**clamp_opts)
             simulator = setup_case_layer(**clamp_opts)
             simulator.run_case(n_seconds=24*3600,dt_store=300)
-            simulator.history.save(f_name)
+            simulator.history.save(f_name,save_2d=False)
