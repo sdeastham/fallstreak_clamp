@@ -246,7 +246,7 @@ class simulator_obj:
         # Set up the storage object if it doesn't already exist
         if self.history is None:
             n_store = int(np.ceil(n_seconds/dt_store))
-            self.history = history_data_obj(self.aerosol,store_point_timeseries=self.store_point_timeseries,gridded_vars=self.gridded_vars,n_t=n_store+1)
+            self.history = history_data_obj(self.aerosol.n_clusters_max,store_point_timeseries=self.store_point_timeseries,gridded_vars=self.gridded_vars,n_t=n_store+1)
             self.history.store(self.t,self.aerosol,self.met,self.segment_length)
             self.next_store += dt_store
         

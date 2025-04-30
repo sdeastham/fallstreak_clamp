@@ -8,11 +8,11 @@ from clamp.grid import grid_obj
 
 class history_data_obj:
     # Object to store data
-    def __init__(self,aerosol_pop: aerosol, gridded_vars = ['iwc','rhi','ndens','r'], store_point_timeseries: bool = False, n_t: int=1000):
+    def __init__(self,n_clusters_max = None, gridded_vars = ['iwc','rhi','ndens','r'], store_point_timeseries: bool = False, n_t: int=1000):
         # Store the dimensions of arrays which might be extended over time
         self.i_store = 0
         self.n_max = n_t
-        n_pts = aerosol_pop.n_clusters_max
+        n_pts = n_clusters_max
         
         # Registries of variables with different dimensionalities
         self.vars_1d = [] # 1D vectors which change size over time
@@ -43,6 +43,73 @@ class history_data_obj:
         self.store_radius = 'r_grid' in self.vars_2d
         self.store_area = 'area_grid' in self.vars_2d
     
+    def save(self,f):
+        # Serialize the object with just enough data to recover it
+        save_dict = dict()
+        for label, vec in zip(['0D','P'],[self.vars_0d,self.vars_p]):
+            for var in vec:
+                save_dict[var + '__' + label] = getattr(self,var)
+        n_valid = np.sum(np.logical_not(np.isnan(self.t)))
+        # Ragged data needs to be specially handled. Save each sample
+        # as a separate variable
+        for label, vec in zip(['1D','2D'],[self.vars_1d,self.vars_2d]):
+            for var in vec:
+                var_label = var + '__' + label + 'T'
+                all_data = getattr(self,var)
+                for i_sample in range(n_valid):
+                    save_dict[f'{var:s}__{label:s}T{i_sample:08d}'] = all_data[i_sample]
+                
+        np.savez(f,allow_pickle=False,**save_dict)
+    
+    @classmethod
+    def load(cls, f):
+        # Recover a full history object from stored data
+        data_full = np.load(f,allow_pickle=False)
+        var_list = data_full.keys()
+        vars_0d = [x[:-4] for x in var_list if x.endswith('__0D')]
+        vars_p = [x[:-3] for x in var_list if x.endswith('__P')]
+        vars_1d = []
+        vars_2d = []
+        data_1d = {}
+        data_2d = {}
+        # The 1D and 2D data arrays are "ragged" so need to be rebuilt
+        for var in var_list:
+            if '__1DT' in var:
+                var_split = var.split('__1DT')
+                targ_list = vars_1d
+                targ_data = data_1d
+            elif '__2DT' in var:
+                var_split = var.split('__2DT')
+                targ_list = vars_2d
+                targ_data = data_2d
+            else:
+                continue
+            i_sample = int(var_split[-1])
+            var_name = var_split[0]
+            if var_name not in targ_list:
+                targ_list.append(var_name)
+                targ_data[var_name] = []
+            while len(targ_data[var_name]) < (i_sample+1):
+                targ_data[var_name].append(None)
+            targ_data[var_name][i_sample] = data_full[var]
+        n_t = len(data_full['t__0D'])
+        store_point_timeseries = len(vars_p) > 0
+        gridded_vars = [x.replace('_grid','') for x in vars_2d]
+        # If point data wasn't output then we don't actually know how many there are,
+        # but it also shouldn't really matter - just use a placeholder
+        n_points = None if not store_point_timeseries else data_full['x__P'].shape[-1]
+        loaded_history = cls(n_clusters_max=n_points,
+                             gridded_vars=gridded_vars,
+                             store_point_timeseries=store_point_timeseries,
+                             n_t=n_t)
+        for var_list, var_suffix in zip([vars_0d,vars_p],['0D','P']):
+            for var in var_list:
+                setattr(loaded_history,var,data_full[var + '__' + var_suffix])
+        for var_list, targ_data in zip([vars_1d,vars_2d],[data_1d,data_2d]):
+            for var in var_list:
+                setattr(loaded_history,var,targ_data[var])
+        return loaded_history
+
     @property
     def store_2d(self):
         return len(self.vars_2d) > 0
@@ -432,179 +499,6 @@ class history_data_obj:
             im.set_cmap(cmap)
         
         ani = matplotlib.animation.FuncAnimation(f,generate_contours,frames=len(data))
-        
-        plt.close(f)
-        if n_failures > 0:
-            print(f'{n_failures} of {len(data)} frames could not be plotted')
-        # Write the following two lines to then actually show the animation
-        # from IPython.display import HTML
-        # HTML(ani.to_jshtml())
-        
-        return ani
-    
-    @staticmethod
-    def create_voronoi(x,y):
-        # Answer based on https://stackoverflow.com/a/30408825/2092484
-        def PolyArea(x,y):
-            return 0.5*np.abs(np.dot(x,np.roll(y,1))-np.dot(y,np.roll(x,1)))
-
-        import scipy.spatial
-        import matplotlib.path
-        # Create a Voronoi mesh from point data
-        # Add auxiliary data:
-        # --> Area of each point
-        # --> List of 
-        n = len(x)
-        points = np.zeros((n,2))
-        points[:,0] = x
-        points[:,1] = y
-        voronoi = scipy.spatial.Voronoi(points,incremental=False)
-        hull = scipy.spatial.ConvexHull(points,incremental=False)
-        x_hull = points[hull.vertices,0]
-        y_hull = points[hull.vertices,1]
-        xy_hull = np.zeros((len(x_hull),2))
-        xy_hull[:,0] = x_hull
-        xy_hull[:,1] = y_hull
-        hullpath = matplotlib.path.Path(xy_hull)
-        area = np.zeros(n) + np.nan
-        patch_vertices = []
-        for i_point in range(n):
-            i_region = voronoi.point_region[i_point]
-            if i_region < 0:
-                patch_vertices.append([])
-                continue
-            vtx_list = np.array(voronoi.regions[i_region])
-            if np.any(vtx_list < 0):
-                # Uses a vertex outside the diagram
-                patch_vertices.append([])
-                continue
-            # Check if any of the vertices are outside the convex hull
-            n_vtx = len(vtx_list)
-            xy = voronoi.vertices[vtx_list,:]
-            is_ok = np.all(hullpath.contains_points(xy))
-            if not is_ok:
-                patch_vertices.append([])
-                continue
-            area[i_point] = PolyArea(xy[:,0],xy[:,1])
-            patch_vertices.append(xy)
-        return voronoi, area, patch_vertices, xy_hull
-    
-    def animate_voronoi(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False):
-        import matplotlib.pyplot as plt
-        import matplotlib.animation
-        from matplotlib import collections
-        if quantity.lower() == 'iwc':
-            clim_min = 0
-            data = self.cluster_mass # kg/m depth/cluster; will need to divide by area in m2 to get kg/m3
-            mult = 1.0e-3 # kg/m3 -> g/cm3
-            label = 'IWC, g/cm$^3$'
-            divide_by_area = True
-        elif quantity.lower() == 'radius':
-            clim_min = 0
-            data = self.radius
-            mult = 1.0e6 # m -> um
-            label = 'Radius, µm'
-            divide_by_area=False
-        else:
-            raise ValueError(f'Voronoi animation not available for quantity {quantity}')
-        im_args = {}
-        if clim is None:
-            clim = [clim_min,1.05*mult*max([np.max(i) for i in data])]
-            if divide_by_area:
-                # Total guess!
-                scaling = 1e4
-                clim = [clim[0]/scaling,clim[1]/scaling]
-            if log_color:
-                clim[0] = 1.0e-10
-        if log_color:
-            from matplotlib.colors import LogNorm
-            im_args = {'norm': LogNorm(vmin=clim[0], vmax=clim[1])}
-            #n_levels = 101
-            pow_lo = np.fix(np.log10(clim[0]))
-            pow_hi = np.ceil(np.log10(clim[-1]))
-            increment = 0.1
-            levels_exp = np.arange(pow_lo,pow_hi+(increment/2),increment)
-            levels = np.power(10.0,levels_exp)
-        else:
-            n_levels = 101
-            levels = np.linspace(clim[0],clim[-1],n_levels)
-        
-        f, ax = plt.subplots()
-        ax.set_facecolor(plt.colormaps[cmap](0))
-        
-        if xlim is None:
-            xe = self.x_edge[-1]
-            xlim = [xe[0],xe[-1]]
-        if ylim is None:
-            ye = self.y_edge[-1]
-            ylim = [ye[0],ye[-1]]
-        
-        n_failures = 0
-        im_container = []
-        
-        def animate(i):
-            unwrapped_data = data[i,:] * mult
-            x = self.x[i,:]
-            y = self.y[i,:]
-            keep_data = np.logical_not(np.isnan(x))
-            x = x[keep_data]
-            y = y[keep_data]
-            unwrapped_data = unwrapped_data[keep_data]
-            t = self.t[i]
-            n_hours = np.floor(t/3600.0)
-            n_min = np.floor((t - (n_hours*3600.0))/60.0)
-            ax.set_title(f'Time: {n_hours:2.0f}h{n_min:2.0f}m')
-            
-            # Delete existing patches
-            for im in im_container:
-                im.remove()
-            for i_container in range(len(im_container)):
-                im_container.pop()
-                
-            # Need at least 4 points to generate a meaningful diagram
-            n_points = len(x)
-            if n_points < 4:
-                return
-            
-            try:
-                voronoi, area, patch_vertices, xy_hull = self.create_voronoi(x,y)
-                if divide_by_area:
-                    vals = unwrapped_data / area
-                else:
-                    vals = unwrapped_data
-                
-                vtx_list = []
-                val_list = []
-                for i_pt in range(n_points):
-                    pvi = patch_vertices[i_pt]
-                    if len(pvi) == 0 or np.isnan(vals[i_pt]):
-                        continue
-                    vtx_list.append(pvi)
-                    val_list.append(vals[i_pt])
-                # This sets up the actual polygons, but does not assign values
-                pc = collections.PolyCollection(vtx_list,linewidth=0)
-                # This assigns the values
-                pc.set_array(val_list)
-                im = ax.add_collection(pc)
-                im.set_clim(clim)
-                im_container.append(im)
-            except:
-                n_failures += 1
-            return im
-            
-        
-        im = animate(0)
-        cb = plt.colorbar(im,ax=ax,orientation='vertical')
-        cb.set_label(label)
-        im.set_clim(clim)
-        if xlim is not None:
-            ax.set_xlim(xlim)
-        if ylim is not None:
-            ax.set_ylim(ye[0],ye[-1])
-        if cmap is not None:
-            im.set_cmap(cmap)
-        
-        ani = matplotlib.animation.FuncAnimation(f,animate,frames=len(data))
         
         plt.close(f)
         if n_failures > 0:
