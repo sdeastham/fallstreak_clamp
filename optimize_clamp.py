@@ -1,9 +1,9 @@
 from clamp import simulator
 import numpy as np
-import matplotlib.pyplot as plt
 from tqdm import tqdm
 import copy
 import os
+import gc
 
 # Force the reference result to be recalculated?
 force_recalculate = False
@@ -18,7 +18,7 @@ default_opts = dict(p_flight=238.5,shear=4.0e-3,dx=100,dy=10,layer_depth=1000,rn
                     layer_rhi=1.1, subsat_rhi=0.4,
                     soot_ei=1e15, lapse_rate=-9.81+potential_lapse*0.665,
                     flight_velocity=237.0,fuel_rate=5.78*1.0e-3*237.0,
-                    store_point_timeseries=False)
+                    store_point_timeseries=False,gridded_vars=[])
 
 # For each parameter, define:
 # * Reference value
@@ -103,12 +103,15 @@ def trial(sim_opts,case_data,verbose=False):
             integrated_mass = 1.0e-10 # Prevent div-by-zero error later
         else:
             t_start = time()
-            sim.run_case(n_seconds=n_hours*3600,verbose=verbose,dt_store=dt_store)
+            # Force simulations to stop if they are longer than 5 minutes per hour on average
+            sim.run_case(n_seconds=n_hours*3600,verbose=verbose,dt_store=dt_store,max_runtime=n_hours*300.0)
             t_stop = time()
             t_run = t_stop - t_start
             integrated_mass = np.sum(sim.history.mass) * dt_store / 3600.0 # kg-hours
         result_vec[i_case] = integrated_mass
         timing_vec[i_case] = t_run
+        del sim
+        gc.collect()
     return result_vec, timing_vec
 
 sim_cases = sample_cases(option_sim_params,n_cases)
