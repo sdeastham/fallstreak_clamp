@@ -1,0 +1,158 @@
+from clamp import simulator
+import numpy as np
+import matplotlib.pyplot as plt
+from tqdm import tqdm
+import copy
+import os
+
+# Force the reference result to be recalculated?
+force_recalculate = False
+f_stored = 'stored_reference.npz'
+n_hours = 6
+
+master_seed = 105161
+potential_lapse=2.5
+default_opts = dict(p_flight=238.5,shear=4.0e-3,dx=100,dy=10,layer_depth=1000,rng_seed=master_seed,
+                    n_crystal_clusters=int(1e3),r_init=1.0e-9,
+                    time_step=300.0, reference_temperature=205.0,
+                    layer_rhi=1.1, subsat_rhi=0.4,
+                    soot_ei=1e15, lapse_rate=-9.81+potential_lapse*0.665,
+                    flight_velocity=237.0,fuel_rate=5.78*1.0e-3*237.0,
+                    store_point_timeseries=False)
+
+# For each parameter, define:
+# * Reference value
+# * Minimum value
+# * Quantity to round to
+# * Datatype
+# option_params: options set as inputs to setup_case_layer
+option_optim_params = {'dx': [20,20,1000,1,int],
+                       'dy': [5,5,50,1,int],
+                       'time_step': [60,60,600,60,int],
+                       'n_crystal_clusters': [2e3,1e2,2e3,1,int],
+                       'nx_max': [1000,100,1000,10,int]}
+
+aerosol_optim_params = {'ode_solver': ['RK45',['RK23','RK45']],
+                        'ode_atol': [None,0,0.01,None,float],
+                        'ode_rtol': [None,1.0e-9,1.0e-3,None,float]}
+
+for var, val_full in option_optim_params.items():
+    default_opts[var] = val_full[0]
+aero_extra = {}
+for var, val_full in aerosol_optim_params.items():
+    aero_extra[var] = val_full[0]
+default_opts['aerosol_extra_opts'] = aero_extra
+
+# These are simulation parameters which should be varied to verify that performance is consistent
+option_sim_params = {'layer_depth': [1000,500,1500,None,float],
+                     'layer_rhi': [1.1,1.05,1.4,None,float],
+                     'subsat_rhi': [0.4,0.4,0.8,None,float],
+                     'soot_ei': [1e13,1e12,1e15,None,float],
+                     'reference_temperature': [205.0,200.0,225.0,None,float],
+                     'shear': [4.0e-3,0.5e-3,8.0e-3,None,float]}
+
+if n_hours < 24:
+    print('WARNING: TEST ONLY (hours < 24)')
+
+# Generate N test cases
+n_cases = 50
+seed = 100100
+rng = np.random.default_rng(seed)
+
+def sample_cases(param_set,n_cases):
+    case_data = []
+    for i_case in range(n_cases):
+        new_case = {}
+        for param, data_def in param_set.items():
+            if param == 'ode_solver':
+                # Special - this has to be chosen from a list
+                i_choice = rng.integers(0,len(data_def[1]),1)
+                new_case[param] = data_def[1][i_choice]
+                continue
+            # Everything else has a continuous (or near-continuous) distribution
+            (standard, lower, upper, rounding, dtype) = data_def
+            # Allow for the exponent to be distributed uniformly instead
+            log_scaling = (param == 'soot_ei')
+            if log_scaling:
+                upper = np.log10(upper)
+                lower = np.log10(lower)
+            new_val = lower + rng.random(1)[0] * (upper - lower)
+            if log_scaling:
+                new_val = np.power(10.0,new_val)
+            # Round to the nearest value
+            if rounding is not None:
+                new_val = np.round(new_val/rounding) * rounding
+            new_case[param] = dtype(new_val)
+            #print(param,dtype(new_val))
+        case_data.append(new_case)
+    return case_data
+
+from time import time
+def trial(sim_opts,case_data,verbose=False):
+    # Try out one set of parameters
+    dt_store = sim_opts['time_step']
+    result_vec = np.zeros(len(case_data)) + np.nan
+    timing_vec = np.zeros(len(case_data)) + np.nan
+    for i_case, case in enumerate(case_data):
+        clamp_opts = copy.deepcopy(sim_opts)
+        for var, val in case.items():
+            clamp_opts[var] = val
+        sim = simulator.setup_case_layer(**clamp_opts)
+        if sim is None:
+            t_run = 0.0
+            integrated_mass = 1.0e-10 # Prevent div-by-zero error later
+        else:
+            t_start = time()
+            sim.run_case(n_seconds=n_hours*3600,verbose=verbose,dt_store=dt_store)
+            t_stop = time()
+            t_run = t_stop - t_start
+            integrated_mass = np.sum(sim.history.mass) * dt_store / 3600.0 # kg-hours
+        result_vec[i_case] = integrated_mass
+        timing_vec[i_case] = t_run
+    return result_vec, timing_vec
+
+sim_cases = sample_cases(option_sim_params,n_cases)
+
+recalculate = force_recalculate or not os.path.isfile(f_stored)
+if not recalculate:
+    data = np.load(f_stored)
+    ref_results = data['results']
+    ref_timing = data['timing']
+    recalculate = recalculate or (len(ref_timing) != n_cases) or (data['seed'] != seed)
+
+# This can run either because data wasn't stored or it had the wrong setup
+if recalculate:
+    print('Regenerating reference data')
+    ref_results, ref_timing = trial(default_opts,sim_cases,verbose=True)
+    np.savez(f_stored,results=ref_results,timing=ref_timing,seed=seed)
+
+print(f'Reference time to run all {n_cases:d} tests: {np.sum(ref_timing):.1f} seconds')
+print(f'Reference integrated ice mass: {np.sum(ref_results):.5f} kg-hours')
+
+# Optimization
+def fitness(case_results, case_timing):
+    # Deviation from the true result is always bad
+    result_error = np.abs(case_results/ref_results - 1.0)
+    result_score = 100.0 * (1.0 - np.nanmean(result_error))
+    # Similarly, look for a "percentage time reduction"
+    timing_score = 100.0 * (1.0 - (np.sum(case_timing) / np.sum(ref_timing)))
+    # The higher the combined score, the better
+    return result_score + timing_score
+
+n_configs = 2
+option_configs = sample_cases(option_optim_params,n_configs)
+aerosol_configs = sample_cases(aerosol_optim_params,n_configs)
+scores = []
+best_config = None
+best_score = 0
+for i_config in range(n_configs):
+    clamp_opts = copy.deepcopy(default_opts)
+    for param, val in option_configs[i_config]:
+        clamp_opts[param] = val
+    clamp_opts['aerosol_extra_opts'] = aerosol_configs[i_config]
+    results,timing = trial(clamp_opts,sim_cases,verbose=False)
+    score = fitness(results,timing)
+    if score > best_score:
+        best_config = copy.deepcopy(clamp_opts)
+        print(f'New best configuration found! Score: {score}')
+    scores.append(score)
