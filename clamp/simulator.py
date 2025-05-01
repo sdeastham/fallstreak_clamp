@@ -11,6 +11,7 @@ from clamp.history import history_data_obj
 from clamp.contrail_properties import contrail_init
 
 from warnings import warn
+from time import time
 
 try:
     from tqdm import tqdm
@@ -154,7 +155,7 @@ class simulator_obj:
     
     def run_evolving(self,dt_store: int=300,n_seconds: int=12*3600,verbose: bool=True,
                      t_met=None,rhi_met=None,T_met=None,shear_met=None,updraft_met=None,
-                     segment_length=None):
+                     segment_length=None,**kwargs):
         # It is assumed that the met is provided on a set of n_p fixed pressure levels, and 
         # the initial conditions were supplied at simulator initialization. The number n_p
         # must be constant.
@@ -170,7 +171,7 @@ class simulator_obj:
         t_end = t_start + n_seconds
         
         if t_met is None:
-            self.run_fixed(dt_store=dt_store,n_seconds=n_seconds,verbose=verbose)
+            self.run_fixed(dt_store=dt_store,n_seconds=n_seconds,verbose=verbose,**kwargs)
             return
         
         prev_met = 0
@@ -215,7 +216,7 @@ class simulator_obj:
         force_update = True
         
         # Run without interpolation (do this externally!)
-        with tqdm(total=int(n_seconds),disable=not verbose,unit='s') as pbar:
+        with tqdm(total=int(n_seconds),disable=not verbose,unit='sim s') as pbar:
             for i_met in range(prev_met,n_met):
                 # Terminate the simulation if complete
                 if self.t > 0 and self.aerosol.n_clusters == 0:
@@ -236,13 +237,13 @@ class simulator_obj:
                     t_met_end = t_met[i_met+1]
                 dt_section = t_met_end - self.t
                 t_before = self.t
-                self.run_fixed(dt_store=dt_store,n_seconds=dt_section,verbose=False)
+                self.run_fixed(dt_store=dt_store,n_seconds=dt_section,verbose=False,**kwargs)
                 # Allow for the fact that the step may not have completed
                 pbar.update(int(self.t - t_before))
             # Make sure the progress bar shows completion
             pbar.update(int(t_end-self.t))
     
-    def run_fixed(self,dt_store: int=300,n_seconds: int=12*3600,verbose: bool=True):
+    def run_fixed(self,dt_store: int=300,n_seconds: int=12*3600,verbose: bool=True,max_runtime: float=np.inf):
         # Set up the storage object if it doesn't already exist
         if self.history is None:
             n_store = int(np.ceil(n_seconds/dt_store))
@@ -255,7 +256,8 @@ class simulator_obj:
             return
             
         run_end = n_seconds + self.t
-        with tqdm(total=n_seconds,disable=not verbose,unit='s') as pbar:
+        t_clock_start = time()
+        with tqdm(total=n_seconds,disable=not verbose,unit='sim s') as pbar:
             while self.t < run_end:
                 t_prev = self.t
                 self.met.update_time(self.t)
@@ -266,6 +268,9 @@ class simulator_obj:
                 # Halt the simulation if no crystal clusters remain
                 if self.aerosol.n_clusters == 0:
                     pbar.update(int(run_end-t_prev))
+                    break
+                t_clock = time()
+                if (t_clock - t_clock_start) > max_runtime:
                     break
                 pbar.update(int(self.t-t_prev))
     
