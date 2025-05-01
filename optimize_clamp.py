@@ -142,7 +142,7 @@ def fitness(case_results, case_timing):
     # The higher the combined score, the better
     return result_score + timing_score
 
-n_configs = 2
+n_configs = 5
 option_configs = sample_cases(option_optim_params,n_configs)
 aerosol_configs = sample_cases(aerosol_optim_params,n_configs)
 scores = []
@@ -159,3 +159,7 @@ for i_config in range(n_configs):
         best_config = copy.deepcopy(clamp_opts)
         print(f'New best configuration found! Score: {score}')
     scores.append(score)
+
+import pickle
+with open('best_config.pkl','wb+') as f:
+    pickle.dump(best_config,f)
