@@ -12,10 +12,6 @@ R_water = R_universal / molar_mass_water
 
 sparse_aerosol=True
 
-# Matrix multiplication operator that works with either sparse or dense matrices
-def custom_matmul(mat,vec):
-    return mat @ vec
-
 # Explicitly simulate crystal clusters
 class aerosol:
     def __init__(self,n_crystals=int(1e9),plume_width=60,plume_depth=500,n_clusters=1e3,r_init=1.0e-9,
@@ -418,8 +414,8 @@ class aerosol:
                     cell_assignments = self.__cell_assignments
                     idx_1d_unique = self.__idx_1d_unique
                 area_1d = grid.area.ravel()[idx_1d_unique]
-                cluster_area = custom_matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
-                self.__iwc_grid.ravel()[idx_1d_unique] = custom_matmul(cell_assignments.transpose(),self.cluster_mass/cluster_area)
+                cluster_area = cell_assignments @ area_1d # Summed area for each cluster -> A_k, Nx1
+                self.__iwc_grid.ravel()[idx_1d_unique] = cell_assignments.transpose() @ (self.cluster_mass/cluster_area)
         return self.__iwc_grid
     
     def map_to_area_grid(self,grid):
@@ -434,8 +430,8 @@ class aerosol:
                     cell_assignments = self.__cell_assignments
                     idx_1d_unique = self.__idx_1d_unique
                 area_1d = grid.area.ravel()[idx_1d_unique]
-                cluster_area = custom_matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
-                self.__area_grid.ravel()[idx_1d_unique] = custom_matmul(cell_assignments.transpose(),self.surface_area/cluster_area)
+                cluster_area = cell_assignments @ area_1d # Summed area for each cluster -> A_k, Nx1
+                self.__area_grid.ravel()[idx_1d_unique] = cell_assignments.transpose() @ (self.surface_area/cluster_area)
         return self.__area_grid
     
     def map_to_number_density(self,grid):
@@ -450,8 +446,8 @@ class aerosol:
                     cell_assignments = self.__cell_assignments
                     idx_1d_unique = self.__idx_1d_unique
                 area_1d = grid.area.ravel()[idx_1d_unique]
-                cluster_area = custom_matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
-                self.__number_density.ravel()[idx_1d_unique] = custom_matmul(cell_assignments.transpose(),self.crystals_per_cluster/cluster_area)
+                cluster_area = cell_assignments @ area_1d # Summed area for each cluster -> A_k, Nx1
+                self.__number_density.ravel()[idx_1d_unique] = cell_assignments.transpose() @ (self.crystals_per_cluster/cluster_area)
         return self.__number_density
     
     def map_to_radius_grid(self,grid):
@@ -466,8 +462,7 @@ class aerosol:
                     cell_assignments = self.__cell_assignments
                     idx_1d_unique = self.__idx_1d_unique
                 area_1d = grid.area.ravel()[idx_1d_unique]
-                cluster_area = custom_matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
-                self.__r_grid.ravel()[idx_1d_unique] = custom_matmul(cell_assignments.transpose(),self.radius)
+                self.__r_grid.ravel()[idx_1d_unique] = cell_assignments.transpose() @ self.radius
         return self.__r_grid
     
     def grow(self,met,dt):
@@ -499,11 +494,11 @@ class aerosol:
         # N = number of clusters
         # M = number of participating cells
         #capacitance = self.radius # Ci, Nx1
-        cluster_area = custom_matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
+        cluster_area = cell_assignments @ area_1d # Summed area for each cluster -> A_k, Nx1
         zeta_factor = (T_cells/(area_1d*e_sat_cells*100.0)) * R_water # gives RHi when multipled by mass per unit length -> zeta_j, Mx1
         alpha_factor = (1.0/self._mass_factor_cbrt) * np.power(self.crystals_per_cluster,2.0/3.0) / cluster_area # Does not change with each iteration
         beta_factor = area_1d * growth_prefactor # Does not change with each iteration
-        B_factor = custom_matmul(cell_assignments,beta_factor)
+        B_factor = cell_assignments @ beta_factor
         beta_zeta = beta_factor * zeta_factor
         
         # y is expressed in kg of water to facilitate the conservation equation
@@ -519,10 +514,10 @@ class aerosol:
             
             bmz = beta_zeta * cell_mass
             # Rate of change of CLUSTER mass (not crystal mass!) per second
-            dmdt_clusters = alpha_factor * cluster_mass_cbrt * (custom_matmul(cell_assignments,bmz) - B_factor)
+            dmdt_clusters = alpha_factor * cluster_mass_cbrt * ((cell_assignments @ bmz) - B_factor)
             # Rate of change of cell water mass per second
-            dmdt_cells = beta_factor * (1.0 - cell_mass * zeta_factor) * custom_matmul(cell_assignments.transpose(),
-                                                                                  alpha_factor*cluster_mass_cbrt)
+            dmdt_cells = beta_factor * (1.0 - cell_mass * zeta_factor) * (cell_assignments.transpose() @ 
+                                                                                  (alpha_factor*cluster_mass_cbrt))
             dmdt = np.concatenate([dmdt_cells,dmdt_clusters])
             return dmdt
             
