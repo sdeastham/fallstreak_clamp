@@ -14,6 +14,12 @@ force_recalculate = False
 f_stored = 'stored_reference.npz'
 n_hours = 6
 
+# Test run reduces simulation time to one hour
+# and prints the options being tested each time
+test_run = False
+# By default force garbage collection
+force_garbage_collection = True
+
 master_seed = 105161
 potential_lapse=2.5
 default_opts = dict(p_flight=238.5,shear=4.0e-3,dx=100,dy=10,layer_depth=1000,rng_seed=master_seed,
@@ -99,7 +105,9 @@ def isolated_sim(clamp_opts,verbose,dt_store,n_hours,q=None):
     else:
         t_start = time()
         # Force simulations to stop if they are longer than 5 minutes per hour on average
-        sim.force_garbage_collection = True
+        sim.force_garbage_collection = force_garbage_collection
+        if test_run:
+            print(clamp_opts)
         sim.run_case(n_seconds=n_hours*3600,verbose=verbose,dt_store=dt_store,max_runtime=n_hours*300.0)
         t_stop = time()
         t_run = t_stop - t_start
@@ -107,7 +115,6 @@ def isolated_sim(clamp_opts,verbose,dt_store,n_hours,q=None):
     if q is None:
         return t_run,integrated_mass
     q.put([t_run,integrated_mass])
-    
 
 from time import time
 from multiprocessing import Process, Queue
@@ -120,7 +127,7 @@ def trial(sim_opts,case_data,verbose=False):
         clamp_opts = copy.deepcopy(sim_opts)
         for var, val in case.items():
             clamp_opts[var] = val
-        t_run, integrated_mass = isolated_sim(clamp_opts,verbose,dt_store,n_hours)
+        t_run, integrated_mass = isolated_sim(clamp_opts,verbose,dt_store,1 if test_run else n_hours)
         #q = Queue()
         #proc = Process(target=isolated_sim,args=(clamp_opts,verbose,dt_store,n_hours,q))
         #proc.start()

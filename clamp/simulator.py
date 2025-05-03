@@ -68,10 +68,11 @@ class simulator_obj:
         met = met_obj(grid,**met_opts)
         aerosol_pop = aerosol(**aerosol_opts,rng=self.rng)
         
-        # Force all available water to be taken up by just simulating a full hour of growth
-        # without allowing the aerosol to settle
+        # Force all available water to be taken up.
+        # Alternatively can request five minutes of growth.
         if share_initial_water:
-            aerosol_pop.grow(met,3600.0)
+            aerosol_pop.grow_equilibrium(met)
+            #aerosol_pop.grow(met,600.0)
         if init_lognormal:
             aerosol_pop.init_lognormal(standard_deviation=lognorm_standard_deviation)
         

@@ -731,3 +731,42 @@ class aerosol:
                 i_cluster = nn_cluster_idx[i_extra]
                 cluster_array[i_cluster,i_unique] = 1.0
             return cluster_array, idx_1d_unique
+    
+    def grow_equilibrium(self,met):
+        # Grows clusters to equilibrium radius
+        if self.n_clusters <= 0:
+            return
+        
+        cluster_mass = self.cluster_mass # kg per cluster
+        grid = met.grid
+        _, idx_1d_unique = self.assign_cells(grid,approach=self.assignment_approach)
+        
+        # Extract the met values in each grid cell (NOT at each particle)
+        y_idx = idx_1d_unique // grid.nx
+        p_cells = met.p_mid_2D.ravel()[idx_1d_unique] # hPa
+        e_sat_cells = 0.01 * met.p_sat_ice[y_idx] # Only varies with altitude; is in Pa, not hPa so convert
+        rhi_cells = met.relative_humidity_ice.flat[idx_1d_unique] # Fraction
+        
+        # y is expressed in kg of water to facilitate the conservation equation
+        cell_residual_mass = np.sum(met.h2o_mass.flat[idx_1d_unique] * (rhi_cells - 1.0))
+        cluster_total_mass = np.sum(cluster_mass)
+
+        # Total mass of each cluster - assign constant mass per crystal
+        if cluster_total_mass <= 0.0:
+            # All crystals evaporated!
+            self.radius = np.zeros(self.n_clusters)
+            self.cull_evaporated()
+            return
+        
+        # Divide mass evenly across all clusters
+        new_cluster_mass = (cell_residual_mass + cluster_total_mass) * self.crystals_per_cluster / np.sum(self.crystals_per_cluster)
+        self.radius = np.cbrt((new_cluster_mass/self.crystals_per_cluster)/self._mass_factor)
+
+        # Set all affected cells to 100% relative humidity w.r.t. ice
+        met.h2o_molec_density.ravel()[idx_1d_unique] = met.air_molec_density[y_idx] * e_sat_cells / p_cells
+        
+        # Force recomputation of RHi on next request
+        met.reset_rhi()
+
+        # Sanity check..
+        self.cull_evaporated()
