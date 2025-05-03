@@ -6,6 +6,8 @@ import scipy.spatial
 import matplotlib.path
 import scipy.integrate as sci_int
 
+import scipy.sparse
+
 R_water = R_universal / molar_mass_water
 
 # Explicitly simulate crystal clusters
@@ -591,7 +593,7 @@ class aerosol:
         #    clusters. However, a single grid cell could share across thousands.
         raise ValueError('Triangulated assignment not yet implemented')
     
-    def assign_within_hull(self,grid,exclusive=True):
+    def assign_within_hull(self,grid,exclusive=True,sparse=False):
         # For the convex hull described by the 
         # Figure out how many clusters there are per cell
         clusters_per_cell, cluster_parents = self.clusters_per_cell(grid)
@@ -633,44 +635,49 @@ class aerosol:
             all_in_contrail = centroids_in_contrail.copy()
             all_in_contrail.ravel()[idx_1d_unique] = True
             idx_1d_unique = np.flatnonzero(all_in_contrail)
+            del all_in_contrail
+        del centroids_in_contrail
         
         n_participants = len(idx_1d_unique)
-        
-        # Indicator of which clusters are in which cells
-        cluster_array = np.zeros((self.n_clusters,n_participants))
-        
-        # Assign parent cells
-        sort_order = np.argsort(idx_1d)
-        i_unique = 0
-        curr_idx = idx_1d_unique[i_unique]
-        for i_cluster in sort_order:
-            # We need to know which of the unique indices this corresponds to..
-            idx_1d_out = cluster_parents[i_cluster]
-            while idx_1d_out > curr_idx:
-                i_unique += 1
-                curr_idx = idx_1d_unique[i_unique]
-            #i_unique = int(np.random.randint(n_participants))
-            cluster_array[i_cluster,i_unique] = 1.0
-        
-        if exclusive:
-            # Cells with more than one cluster share that air exclusively
-            for i_unique in range(n_participants):
-                n_clusters_local = np.sum(cluster_array[:,i_unique])
-                if n_clusters_local > 0:
-                    cluster_array[:,i_unique] /= n_clusters_local
-        
-        # Can stop here if we don't have any others to assign
-        if n_extra == 0:
+      
+        if sparse:
+            raise ValueError('Cannot run sparse!') 
+        else: 
+            # Indicator of which clusters are in which cells
+            cluster_array = np.zeros((self.n_clusters,n_participants))
+            
+            # Assign parent cells
+            sort_order = np.argsort(idx_1d)
+            i_unique = 0
+            curr_idx = idx_1d_unique[i_unique]
+            for i_cluster in sort_order:
+                # We need to know which of the unique indices this corresponds to..
+                idx_1d_out = cluster_parents[i_cluster]
+                while idx_1d_out > curr_idx:
+                    i_unique += 1
+                    curr_idx = idx_1d_unique[i_unique]
+                #i_unique = int(np.random.randint(n_participants))
+                cluster_array[i_cluster,i_unique] = 1.0
+       
+            if exclusive:
+                # Cells with more than one cluster share that air exclusively
+                for i_unique in range(n_participants):
+                    n_clusters_local = np.sum(cluster_array[:,i_unique])
+                    if n_clusters_local > 0:
+                        cluster_array[:,i_unique] /= n_clusters_local
+            
+            # Can stop here if we don't have any others to assign
+            if n_extra == 0:
+                return cluster_array, idx_1d_unique
+            
+            # idx_1d_extra and idx_1d_unique are both sorted
+            i_unique = 0
+            curr_idx = idx_1d_unique[i_unique]
+            for i_extra in range(n_extra):
+                idx_1d_out = idx_1d_extra[i_extra]
+                while idx_1d_out > curr_idx:
+                    i_unique += 1
+                    curr_idx = idx_1d_unique[i_unique]
+                i_cluster = nn_cluster_idx[i_extra]
+                cluster_array[i_cluster,i_unique] = 1.0
             return cluster_array, idx_1d_unique
-        
-        # idx_1d_extra and idx_1d_unique are both sorted
-        i_unique = 0
-        curr_idx = idx_1d_unique[i_unique]
-        for i_extra in range(n_extra):
-            idx_1d_out = idx_1d_extra[i_extra]
-            while idx_1d_out > curr_idx:
-                i_unique += 1
-                curr_idx = idx_1d_unique[i_unique]
-            i_cluster = nn_cluster_idx[i_extra]
-            cluster_array[i_cluster,i_unique] = 1.0
-        return cluster_array, idx_1d_unique

@@ -3,7 +3,6 @@ import numpy as np
 from tqdm import tqdm
 import copy
 import os
-import gc
 
 # Force the reference result to be recalculated?
 force_recalculate = False
@@ -87,7 +86,25 @@ def sample_cases(param_set,n_cases):
         case_data.append(new_case)
     return case_data
 
+def isolated_sim(clamp_opts,verbose,dt_store,n_hours,q=None):
+    sim = simulator.setup_case_layer(**clamp_opts)
+    if sim is None:
+        t_run = 0.0
+        integrated_mass = 1.0e-10 # Prevent div-by-zero error later
+    else:
+        t_start = time()
+        # Force simulations to stop if they are longer than 5 minutes per hour on average
+        sim.run_case(n_seconds=n_hours*3600,verbose=verbose,dt_store=dt_store,max_runtime=n_hours*300.0)
+        t_stop = time()
+        t_run = t_stop - t_start
+        integrated_mass = np.sum(sim.history.mass) * dt_store / 3600.0 # kg-hours
+    if q is None:
+        return t_run,integrated_mass
+    q.put([t_run,integrated_mass])
+    
+
 from time import time
+from multiprocessing import Process, Queue
 def trial(sim_opts,case_data,verbose=False):
     # Try out one set of parameters
     dt_store = sim_opts['time_step']
@@ -97,21 +114,16 @@ def trial(sim_opts,case_data,verbose=False):
         clamp_opts = copy.deepcopy(sim_opts)
         for var, val in case.items():
             clamp_opts[var] = val
-        sim = simulator.setup_case_layer(**clamp_opts)
-        if sim is None:
-            t_run = 0.0
-            integrated_mass = 1.0e-10 # Prevent div-by-zero error later
-        else:
-            t_start = time()
-            # Force simulations to stop if they are longer than 5 minutes per hour on average
-            sim.run_case(n_seconds=n_hours*3600,verbose=verbose,dt_store=dt_store,max_runtime=n_hours*300.0)
-            t_stop = time()
-            t_run = t_stop - t_start
-            integrated_mass = np.sum(sim.history.mass) * dt_store / 3600.0 # kg-hours
+        t_run, integrated_mass = isolated_sim(clamp_opts,verbose,dt_store,n_hours)
+        #q = Queue()
+        #proc = Process(target=isolated_sim,args=(clamp_opts,verbose,dt_store,n_hours,q))
+        #proc.start()
+        #result = q.get()
+        #proc.join()
+        #t_run = result[0]
+        #integrated_mass = result[1]
         result_vec[i_case] = integrated_mass
         timing_vec[i_case] = t_run
-        del sim
-        gc.collect()
     return result_vec, timing_vec
 
 sim_cases = sample_cases(option_sim_params,n_cases)
