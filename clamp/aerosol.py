@@ -10,6 +10,12 @@ import scipy.sparse
 
 R_water = R_universal / molar_mass_water
 
+sparse_aerosol=True
+
+# Matrix multiplication operator that works with either sparse or dense matrices
+def custom_matmul(mat,vec):
+    return mat @ vec
+
 # Explicitly simulate crystal clusters
 class aerosol:
     def __init__(self,n_crystals=int(1e9),plume_width=60,plume_depth=500,n_clusters=1e3,r_init=1.0e-9,
@@ -412,8 +418,8 @@ class aerosol:
                     cell_assignments = self.__cell_assignments
                     idx_1d_unique = self.__idx_1d_unique
                 area_1d = grid.area.ravel()[idx_1d_unique]
-                cluster_area = np.matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
-                self.__iwc_grid.ravel()[idx_1d_unique] = np.matmul(cell_assignments.transpose(),self.cluster_mass/cluster_area)
+                cluster_area = custom_matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
+                self.__iwc_grid.ravel()[idx_1d_unique] = custom_matmul(cell_assignments.transpose(),self.cluster_mass/cluster_area)
         return self.__iwc_grid
     
     def map_to_area_grid(self,grid):
@@ -428,8 +434,8 @@ class aerosol:
                     cell_assignments = self.__cell_assignments
                     idx_1d_unique = self.__idx_1d_unique
                 area_1d = grid.area.ravel()[idx_1d_unique]
-                cluster_area = np.matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
-                self.__area_grid.ravel()[idx_1d_unique] = np.matmul(cell_assignments.transpose(),self.surface_area/cluster_area)
+                cluster_area = custom_matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
+                self.__area_grid.ravel()[idx_1d_unique] = custom_matmul(cell_assignments.transpose(),self.surface_area/cluster_area)
         return self.__area_grid
     
     def map_to_number_density(self,grid):
@@ -444,8 +450,8 @@ class aerosol:
                     cell_assignments = self.__cell_assignments
                     idx_1d_unique = self.__idx_1d_unique
                 area_1d = grid.area.ravel()[idx_1d_unique]
-                cluster_area = np.matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
-                self.__number_density.ravel()[idx_1d_unique] = np.matmul(cell_assignments.transpose(),self.crystals_per_cluster/cluster_area)
+                cluster_area = custom_matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
+                self.__number_density.ravel()[idx_1d_unique] = custom_matmul(cell_assignments.transpose(),self.crystals_per_cluster/cluster_area)
         return self.__number_density
     
     def map_to_radius_grid(self,grid):
@@ -460,8 +466,8 @@ class aerosol:
                     cell_assignments = self.__cell_assignments
                     idx_1d_unique = self.__idx_1d_unique
                 area_1d = grid.area.ravel()[idx_1d_unique]
-                cluster_area = np.matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
-                self.__r_grid.ravel()[idx_1d_unique] = np.matmul(cell_assignments.transpose(),self.radius)
+                cluster_area = custom_matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
+                self.__r_grid.ravel()[idx_1d_unique] = custom_matmul(cell_assignments.transpose(),self.radius)
         return self.__r_grid
     
     def grow(self,met,dt):
@@ -493,11 +499,11 @@ class aerosol:
         # N = number of clusters
         # M = number of participating cells
         #capacitance = self.radius # Ci, Nx1
-        cluster_area = np.matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
+        cluster_area = custom_matmul(cell_assignments,area_1d) # Summed area for each cluster -> A_k, Nx1
         zeta_factor = (T_cells/(area_1d*e_sat_cells*100.0)) * R_water # gives RHi when multipled by mass per unit length -> zeta_j, Mx1
         alpha_factor = (1.0/self._mass_factor_cbrt) * np.power(self.crystals_per_cluster,2.0/3.0) / cluster_area # Does not change with each iteration
         beta_factor = area_1d * growth_prefactor # Does not change with each iteration
-        B_factor = np.matmul(cell_assignments,beta_factor)
+        B_factor = custom_matmul(cell_assignments,beta_factor)
         beta_zeta = beta_factor * zeta_factor
         
         # y is expressed in kg of water to facilitate the conservation equation
@@ -513,9 +519,9 @@ class aerosol:
             
             bmz = beta_zeta * cell_mass
             # Rate of change of CLUSTER mass (not crystal mass!) per second
-            dmdt_clusters = alpha_factor * cluster_mass_cbrt * (np.matmul(cell_assignments,bmz) - B_factor)
+            dmdt_clusters = alpha_factor * cluster_mass_cbrt * (custom_matmul(cell_assignments,bmz) - B_factor)
             # Rate of change of cell water mass per second
-            dmdt_cells = beta_factor * (1.0 - cell_mass * zeta_factor) * np.matmul(cell_assignments.transpose(),
+            dmdt_cells = beta_factor * (1.0 - cell_mass * zeta_factor) * custom_matmul(cell_assignments.transpose(),
                                                                                   alpha_factor*cluster_mass_cbrt)
             dmdt = np.concatenate([dmdt_cells,dmdt_clusters])
             return dmdt
@@ -539,7 +545,10 @@ class aerosol:
         for i_cluster in range(self.n_clusters):
             if not is_negative[i_cluster]:
                 continue
-            sharing = cell_assignments[i_cluster,:] * area_1d / cluster_area[i_cluster] # Fraction of cluster in each cell
+            if sparse_aerosol:
+                sharing = cell_assignments[[i_cluster],:] * area_1d / cluster_area[i_cluster] # Fraction of cluster in each cell
+            else:
+                sharing = cell_assignments[i_cluster,:] * area_1d / cluster_area[i_cluster] # Fraction of cluster in each cell
             new_cell_mass -= new_cluster_mass[i_cluster] * sharing
         new_cluster_mass[is_negative] = 0.0
 
@@ -593,7 +602,9 @@ class aerosol:
         #    clusters. However, a single grid cell could share across thousands.
         raise ValueError('Triangulated assignment not yet implemented')
     
-    def assign_within_hull(self,grid,exclusive=True,sparse=False):
+    def assign_within_hull(self,grid,exclusive=True,sparse=None):
+        if sparse is None:
+            sparse = sparse_aerosol
         # For the convex hull described by the 
         # Figure out how many clusters there are per cell
         clusters_per_cell, cluster_parents = self.clusters_per_cell(grid)
@@ -670,7 +681,10 @@ class aerosol:
                 for i_unique in range(n_participants):
                     n_clusters_local = clusters_per_cell[i_unique]
                     if n_clusters_local > 1:
-                        data[col_ind == i_unique] /= n_clusters_local
+                        #data[col_ind == i_unique] /= n_clusters_local
+                        for i in range(len(data)):
+                            if col_ind[i] == i_unique:
+                                data[i] /= n_clusters_local
             
             # Can stop here if we don't have any others to assign
             if n_extra == 0:

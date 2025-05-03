@@ -12,13 +12,13 @@ import os
 # Force the reference result to be recalculated?
 force_recalculate = False
 f_stored = 'stored_reference.npz'
-n_hours = 6
+n_hours = 24
 
 # Test run reduces simulation time to one hour
 # and prints the options being tested each time
 test_run = False
-# By default force garbage collection
-force_garbage_collection = True
+# By default do not force garbage collection
+force_garbage_collection = False
 
 master_seed = 105161
 potential_lapse=2.5
@@ -111,7 +111,7 @@ def isolated_sim(clamp_opts,verbose,dt_store,n_hours,q=None):
         sim.run_case(n_seconds=n_hours*3600,verbose=verbose,dt_store=dt_store,max_runtime=n_hours*300.0)
         t_stop = time()
         t_run = t_stop - t_start
-        integrated_mass = np.sum(sim.history.mass) * dt_store / 3600.0 # kg-hours
+        integrated_mass = np.nansum(sim.history.mass) * dt_store / 3600.0 # kg-hours
     if q is None:
         return t_run,integrated_mass
     q.put([t_run,integrated_mass])
