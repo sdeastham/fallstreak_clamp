@@ -639,9 +639,59 @@ class aerosol:
         del centroids_in_contrail
         
         n_participants = len(idx_1d_unique)
+
+        # Forcing garbage collection here keeps memory in check but incurs overhead
+        #gc.collect()
       
         if sparse:
-            raise ValueError('Cannot run sparse!') 
+            row_ind = []
+            col_ind = []
+            data = []
+            # Assign parent cells
+            sort_order = np.argsort(idx_1d)
+            i_unique = 0
+            curr_idx = idx_1d_unique[i_unique]
+
+            clusters_per_cell = np.zeros(n_participants)
+            for i_cluster in sort_order:
+                # We need to know which of the unique indices this corresponds to..
+                idx_1d_out = cluster_parents[i_cluster]
+                while idx_1d_out > curr_idx:
+                    i_unique += 1
+                    curr_idx = idx_1d_unique[i_unique]
+                #cluster_array[i_cluster,i_unique] = 1.0
+                row_ind.append(i_cluster)
+                col_ind.append(i_unique)
+                data.append(1.0)
+                clusters_per_cell[i_unique] += 1
+            
+            if exclusive:
+                # Cells with more than one cluster share that air exclusively
+                for i_unique in range(n_participants):
+                    n_clusters_local = clusters_per_cell[i_unique]
+                    if n_clusters_local > 1:
+                        data[col_ind == i_unique] /= n_clusters_local
+            
+            # Can stop here if we don't have any others to assign
+            if n_extra == 0:
+                cluster_array = scipy.sparse.csr_array((data, (row_ind, col_ind)),shape=(self.n_clusters,n_participants))
+                return cluster_array, idx_1d_unique
+            
+            # Assign any cells within the hull which do not contain a cluster
+            # NB: idx_1d_extra and idx_1d_unique are both sorted
+            i_unique = 0
+            curr_idx = idx_1d_unique[i_unique]
+            for i_extra in range(n_extra):
+                idx_1d_out = idx_1d_extra[i_extra]
+                while idx_1d_out > curr_idx:
+                    i_unique += 1
+                    curr_idx = idx_1d_unique[i_unique]
+                i_cluster = nn_cluster_idx[i_extra]
+                row_ind.append(i_cluster)
+                col_ind.append(i_unique)
+                data.append(1.0)
+            cluster_array = scipy.sparse.csr_array((data, (row_ind, col_ind)),shape=(self.n_clusters,n_participants))
+            return cluster_array, idx_1d_unique
         else: 
             # Indicator of which clusters are in which cells
             cluster_array = np.zeros((self.n_clusters,n_participants))

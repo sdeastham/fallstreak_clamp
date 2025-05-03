@@ -4,6 +4,11 @@ from tqdm import tqdm
 import copy
 import os
 
+#import resource
+#resource.setrlimit(resource.RLIMIT_AS,int(4e9),int(8e9))
+#resource.setrlimit(resource.RLIMIT_VMEM,int(4e9),int(8e9))
+#resource.setrlimit(resource.RLIMIT_RSS,int(4e9),int(8e9))
+
 # Force the reference result to be recalculated?
 force_recalculate = False
 f_stored = 'stored_reference.npz'
@@ -94,6 +99,7 @@ def isolated_sim(clamp_opts,verbose,dt_store,n_hours,q=None):
     else:
         t_start = time()
         # Force simulations to stop if they are longer than 5 minutes per hour on average
+        sim.force_garbage_collection = True
         sim.run_case(n_seconds=n_hours*3600,verbose=verbose,dt_store=dt_store,max_runtime=n_hours*300.0)
         t_stop = time()
         t_run = t_stop - t_start

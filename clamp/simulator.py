@@ -13,6 +13,9 @@ from clamp.contrail_properties import contrail_init
 from warnings import warn
 from time import time
 
+# Provide the option to force garbage collection
+import gc
+
 try:
     from tqdm import tqdm
 except:
@@ -98,8 +101,15 @@ class simulator_obj:
         
         # Use this during history object initialization
         self.store_point_timeseries = store_point_timeseries
+
+        # Uncodumented option: if set to true, garbage collection is forced at the start of each time step
+        self.force_garbage_collection = False
         
     def advance(self,dt=None,subcycle=True,extension_factor=5.0):
+        if self.force_garbage_collection:
+            # Warning - incurs overhead! Useful however if on a system where
+            # garbage collection is not triggered by OOM events
+            gc.collect()
         if dt is None:
             dt = self.dt_default
         if self.aerosol.n_clusters > 0:
