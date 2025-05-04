@@ -476,7 +476,7 @@ def setup_case_layer(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,nx_max=300,layer_d
     n_clusters = int(n_crystal_clusters) # Number of crystal clusters to track
 
     if n_crystals <= 0.0:
-        print('Contrail did not survive vortex sinking.')
+        # Contrail did not survive vortex sinking
         return None
 
     # Add fuel water and recompute r_init
