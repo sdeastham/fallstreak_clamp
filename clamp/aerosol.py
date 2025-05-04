@@ -17,7 +17,7 @@ class aerosol:
     def __init__(self,n_crystals=int(1e9),plume_width=60,plume_depth=500,n_clusters=1e3,r_init=1.0e-9,
                  y_boundary=-np.inf,rng=None,use_kelvin_effect=False,allow_settling=True,mesh_init=False,
                  n_clusters_max=1e5,habit='droxtal',ode_solver='RK23',ode_atol=None,ode_rtol=None,
-                 assignment_approach: int=2,yx_scaling: float=5.0,**kwargs):
+                 ode_max_step=None,assignment_approach: int=2,yx_scaling: float=5.0,**kwargs):
         # Kelvin effect is off by default as it matters most:
         #  a) during vortex sinking; and
         #  b) when particles compete in late contrail life.
@@ -99,6 +99,7 @@ class aerosol:
         self.ode_modifiers = []
         self.ode_atol = ode_atol
         self.ode_rtol = ode_rtol
+        self.ode_max_step = ode_max_step
         
         # yx_scaling dictates how much more we care about y separation than x separation
         # if yx_scaling is 1, then we weight them equally. However, if (say) yx_scaling
@@ -528,6 +529,8 @@ class aerosol:
             solver_args['rtol'] = self.ode_rtol
         if self.ode_atol is not None:
             solver_args['atol'] = self.ode_atol
+        if self.ode_max_step is not None:
+            solver_args['max_step'] = self.ode_max_step
         
         solution = sci_int.solve_ivp(rhs,[0,dt],y,method=self.ode_solver,**solver_args)
         y_updated = solution['y'][:,-1]
