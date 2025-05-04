@@ -271,7 +271,24 @@ class history_data_obj:
     def animate_area(self,*args,**kwargs):
         return self.animate_gridded('area',*args,**kwargs)
     
-    def animate_gridded(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False,regrid=False,ax=None):
+    def animate_gridded(self,quantity='IWC',clim=None,cmap=None,xlim=None,ylim=None,log_color=False,regrid=True,ax=None,
+                        gif_filename=None):
+        """Animate a stored quantity such as ice water content on a gridded field.
+        Returns an animation which can be displayed (in a notebook) using
+        
+        from IPython.display import HTML
+        HTML(ani.to_jshtml())
+
+        Keyword arguments:
+        quantity -- the quantity to be gridded (default 'IWC')
+        clim -- range of values to be plotted (default is determined from data)
+        xlim -- maximum x range as a tuple (default is determined from data)
+        ylim -- maximum y range as a tuple (default is determined from data)
+        log_color -- boolean indicating whether to use a logarithmic color scale (default False)
+        regrid -- whether to regrid data to a single common grid (default True)
+        ax -- axes to use for plotting (default is to create new axes)
+        gif_filename -- filename to save to (default is to not save a file)
+        """
         import matplotlib.pyplot as plt
         import matplotlib.animation
         if quantity.lower() == 'iwc':
@@ -357,8 +374,10 @@ class history_data_obj:
         im.set_clim(clim)
         ax.set_xlim(xlim)
         ax.set_ylim(ylim)
-        if cmap is not None:
-            im.set_cmap(cmap)
+        if cmap is None:
+            cmap = 'viridis'
+        
+        im.set_cmap(cmap)
             
         # Make sure the background is zeros
         ax.set_facecolor(plt.colormaps[cmap](0))
@@ -392,5 +411,13 @@ class history_data_obj:
         # from IPython.display import HTML
         # HTML(ani.to_jshtml())
         plt.close(f)
+
+        if gif_filename is not None:
+            import matplotlib.animation as animation
+            # Show 30 minutes per second
+            dt_seconds = np.nanmean(np.diff(self.t))
+            fps = int(1800.0/dt_seconds)
+            writer = animation.PillowWriter(fps=fps,metadata=dict(artist='CLAMP'),bitrate=1800)
+            ani.save(gif_filename,writer=writer)
         
         return ani
