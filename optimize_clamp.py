@@ -14,13 +14,17 @@ import gc
 # Force the reference result to be recalculated?
 force_recalculate = False
 f_stored = 'stored_reference.npz'
-n_hours = 24
+n_hours = 24 # Testing: 1. Production: 24
+n_cases = 50 # Testing: 3. Production: 50
 
 # Test run reduces simulation time to one hour
 # and prints the options being tested each time
 test_run = False
 # By default force garbage collection
 force_garbage_collection = True
+# Leave as False and 0 unless testing a very specific configuration
+verbose = False
+start_config=0
 
 master_seed = 105161
 potential_lapse=2.5
@@ -69,7 +73,6 @@ if n_hours < 24:
     print('WARNING: TEST ONLY (hours < 24)')
 
 # Generate N test cases
-n_cases = 50
 seed = 100100
 rng = np.random.default_rng(seed)
 
@@ -106,6 +109,7 @@ def isolated_sim(clamp_opts,verbose,dt_store,n_hours,q=None):
     if sim is None:
         t_run = 0.0
         integrated_mass = 1.0e-10 # Prevent div-by-zero error later
+        history_data = {'t': np.asarray([0.0]), 'mass': np.asarray([0.0])}
     else:
         t_start = time()
         # Force simulations to stop if they are longer than 5 minutes per hour on average
@@ -116,32 +120,27 @@ def isolated_sim(clamp_opts,verbose,dt_store,n_hours,q=None):
         t_stop = time()
         t_run = t_stop - t_start
         integrated_mass = np.nansum(sim.history.mass) * dt_store / 3600.0 # kg-hours
-    if q is None:
-        return t_run,integrated_mass
-    q.put([t_run,integrated_mass])
+        history_data = {'t': sim.history.t.copy(), 'mass': sim.history.mass.copy()}
+    return t_run,integrated_mass,history_data
 
 from time import time
-from multiprocessing import Process, Queue
 def trial(sim_opts,case_data,verbose=False):
     # Try out one set of parameters
     dt_store = sim_opts['time_step']
     result_vec = np.zeros(len(case_data)) + np.nan
     timing_vec = np.zeros(len(case_data)) + np.nan
+    data_vec = []
     for i_case, case in enumerate(case_data):
         clamp_opts = copy.deepcopy(sim_opts)
         for var, val in case.items():
             clamp_opts[var] = val
-        t_run, integrated_mass = isolated_sim(clamp_opts,verbose,dt_store,1 if test_run else n_hours)
-        #q = Queue()
-        #proc = Process(target=isolated_sim,args=(clamp_opts,verbose,dt_store,n_hours,q))
-        #proc.start()
-        #result = q.get()
-        #proc.join()
-        #t_run = result[0]
-        #integrated_mass = result[1]
+        if verbose:
+            print(f' --> Test {i_case+1:5d} of {len(case_data):5d}')
+        t_run, integrated_mass, extended_data = isolated_sim(clamp_opts,verbose,dt_store,1 if test_run else n_hours)
         result_vec[i_case] = integrated_mass
         timing_vec[i_case] = t_run
-    return result_vec, timing_vec
+        data_vec.append(extended_data)
+    return result_vec, timing_vec, data_vec
 
 sim_cases = sample_cases(option_sim_params,n_cases)
 
@@ -155,8 +154,8 @@ if not recalculate:
 # This can run either because data wasn't stored or it had the wrong setup
 if recalculate:
     print('Regenerating reference data')
-    ref_results, ref_timing = trial(default_opts,sim_cases,verbose=True)
-    np.savez(f_stored,results=ref_results,timing=ref_timing,seed=seed)
+    ref_results, ref_timing, ref_data = trial(default_opts,sim_cases,verbose=True)
+    np.savez(f_stored,results=ref_results,timing=ref_timing,seed=seed,data=ref_data)
 
 print(f'Reference time to run all {n_cases:d} tests: {np.sum(ref_timing):.1f} seconds')
 print(f'Reference integrated ice mass: {np.sum(ref_results):.5f} kg-hours')
@@ -182,13 +181,15 @@ aerosol_configs = sample_cases(aerosol_optim_params,n_configs)
 scores = []
 best_config = None
 best_score = 0
-with tqdm(total=n_configs) as pbar:
-    for i_config in range(n_configs):
+with tqdm(total=n_configs,disable=verbose) as pbar:
+    for i_config in range(start_config,n_configs):
+        if verbose:
+            print(f'Configuration {i_config+1:5d} of {n_configs:5d}')
         clamp_opts = copy.deepcopy(default_opts)
         for param, val in option_configs[i_config].items():
             clamp_opts[param] = val
         clamp_opts['aerosol_extra_opts'] = aerosol_configs[i_config]
-        results,timing = trial(clamp_opts,sim_cases,verbose=False)
+        results,timing = trial(clamp_opts,sim_cases,verbose=verbose)
         score, scores_sep = fitness(results,timing)
         if score > best_score:
             best_score = score
