@@ -511,7 +511,10 @@ class aerosol:
             # Calculate the rate of change of cell and cluster water mass in kg/s
             cluster_mass = y[n_cells:] # kg per cluster
             cell_mass = y[:n_cells] # kg per cell
-            cluster_mass_cbrt = np.cbrt(cluster_mass)
+            # If the cluster mass has gone negative that's not necessarily fatal, but the cluster
+            # should no longer take up or release water. The deficit will be taken from the cell
+            # mass afterwards.
+            cluster_mass_cbrt = np.maximum(0.0,np.cbrt(cluster_mass))
             
             bmz = beta_zeta * cell_mass
             # Rate of change of CLUSTER mass (not crystal mass!) per second
@@ -549,6 +552,9 @@ class aerosol:
                 sharing = cell_assignments[i_cluster,:] * area_1d / cluster_area[i_cluster] # Fraction of cluster in each cell
             new_cell_mass -= new_cluster_mass[i_cluster] * sharing
         new_cluster_mass[is_negative] = 0.0
+
+        # Ensure that we didn't cause a negative humidity
+        assert np.min(new_cell_mass) >= 0.0, 'Humidity field has become negative. Reduce timestep or tighten solver tolerances'
 
         # Change kg to instead be molec/cm3
         # kg -> mol -> mol/m3 -> molec/m3 -> molec/cm3
