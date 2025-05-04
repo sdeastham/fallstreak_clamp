@@ -145,6 +145,27 @@ def trial(sim_opts,case_data,verbose=False):
     return result_vec, timing_vec, data_vec
 
 sim_cases = sample_cases(option_sim_params,n_cases)
+option_configs = sample_cases(option_optim_params,n_configs)
+aerosol_configs = sample_cases(aerosol_optim_params,n_configs)
+
+# To just print out the cases (not generally desired)
+if False:
+    for i_config in range(n_configs):
+        print(f'Configuration {i_config:d}')
+        clamp_opts = {}
+        for param, val in option_configs[i_config].items():
+            [param] = val
+        clamp_opts['aerosol_extra_opts'] = aerosol_configs[i_config]
+        print(clamp_opts)
+        print()
+    
+    for i_case, case in enumerate(sim_cases):
+        print(f'Case data {i_case:d}')
+        clamp_opts = {}
+        for var, val in case.items():
+            clamp_opts[var] = val
+        print(clamp_opts)
+        print()
 
 recalculate = force_recalculate or not os.path.isfile(f_stored)
 if not recalculate:
@@ -177,8 +198,6 @@ def fitness(case_results, case_timing):
     # The higher the combined score, the better
     return result_score + timing_score, (timing_score,result_score)
 
-option_configs = sample_cases(option_optim_params,n_configs)
-aerosol_configs = sample_cases(aerosol_optim_params,n_configs)
 scores = []
 best_config = None
 best_score = 0
