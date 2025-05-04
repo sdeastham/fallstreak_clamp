@@ -3,7 +3,7 @@ import numpy as np
 from tqdm import tqdm
 import copy
 import os
-
+import pickle
 import gc
 
 #import resource
@@ -14,8 +14,10 @@ import gc
 # Force the reference result to be recalculated?
 force_recalculate = False
 f_stored = 'stored_reference.npz'
+f_compare = 'stored_standard.npz'
 n_hours = 24 # Testing: 1. Production: 24
 n_cases = 50 # Testing: 3. Production: 50
+n_configs = 100 # Testing: 10. Production: 100
 
 # Test run reduces simulation time to one hour
 # and prints the options being tested each time
@@ -134,8 +136,8 @@ def trial(sim_opts,case_data,verbose=False):
         clamp_opts = copy.deepcopy(sim_opts)
         for var, val in case.items():
             clamp_opts[var] = val
-        if verbose:
-            print(f' --> Test {i_case+1:5d} of {len(case_data):5d}')
+        #if verbose:
+        #    print(f' --> Test {i_case+1:5d} of {len(case_data):5d}')
         t_run, integrated_mass, extended_data = isolated_sim(clamp_opts,verbose,dt_store,1 if test_run else n_hours)
         result_vec[i_case] = integrated_mass
         timing_vec[i_case] = t_run
@@ -175,7 +177,6 @@ def fitness(case_results, case_timing):
     # The higher the combined score, the better
     return result_score + timing_score, (timing_score,result_score)
 
-n_configs = 100
 option_configs = sample_cases(option_optim_params,n_configs)
 aerosol_configs = sample_cases(aerosol_optim_params,n_configs)
 scores = []
@@ -189,16 +190,17 @@ with tqdm(total=n_configs,disable=verbose) as pbar:
         for param, val in option_configs[i_config].items():
             clamp_opts[param] = val
         clamp_opts['aerosol_extra_opts'] = aerosol_configs[i_config]
-        results,timing = trial(clamp_opts,sim_cases,verbose=verbose)
+        results,timing,data_test = trial(clamp_opts,sim_cases,verbose=verbose)
         score, scores_sep = fitness(results,timing)
+        int_ice_mass = np.sum(results)
+        pbar.write(f'Configuration {i_config:5d} test complete. Score: {score:.1f} [{np.sum(timing):0.1f} s, {int_ice_mass:0.5f} kg-hours: scores_sep {scores_sep[0]/100.0:5.1%}, {scores_sep[1]/100.0:5.1%}]')
         if score > best_score:
             best_score = score
             best_config = copy.deepcopy(clamp_opts)
-            int_ice_mass = np.sum(results)
-            pbar.write(f'New best configuration found! Score: {score:.1f} [{np.sum(timing):0.1f} s, {int_ice_mass:0.5f} kg-hours: scores_sep {scores_sep[0]/100.0:5.1%}, {scores_sep[1]/100.0:5.1%}]')
-            import pickle
+            pbar.write(f' --> New best configuration found!')
             with open('best_config.pkl','wb+') as f:
                 pickle.dump(best_config,f)
+            np.savez(f_compare,results=results,timing=timing,seed=seed,data=data_test)
         scores.append(score)
         gc.collect()
         pbar.update(1)
