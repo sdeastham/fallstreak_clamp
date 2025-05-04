@@ -15,6 +15,7 @@ import gc
 force_recalculate = False
 f_stored = 'stored_reference.npz'
 f_compare = 'stored_standard.npz'
+f_output = 'stored_test_{:06d}.npz'
 n_hours = 24 # Testing: 1. Production: 24
 n_cases = 50 # Testing: 3. Production: 50
 n_configs = 100 # Testing: 10. Production: 100
@@ -220,6 +221,7 @@ with tqdm(total=n_configs,disable=verbose) as pbar:
             with open('best_config.pkl','wb+') as f:
                 pickle.dump(best_config,f)
             np.savez(f_compare,results=results,timing=timing,seed=seed,data=data_test)
+        np.savez(f_output.format(i_config),results=results,timing=timing,seed=seed,data=data_test)
         scores.append(score)
         gc.collect()
         pbar.update(1)
