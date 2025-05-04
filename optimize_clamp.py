@@ -4,6 +4,8 @@ from tqdm import tqdm
 import copy
 import os
 
+import gc
+
 #import resource
 #resource.setrlimit(resource.RLIMIT_AS,int(4e9),int(8e9))
 #resource.setrlimit(resource.RLIMIT_VMEM,int(4e9),int(8e9))
@@ -17,8 +19,8 @@ n_hours = 24
 # Test run reduces simulation time to one hour
 # and prints the options being tested each time
 test_run = False
-# By default do not force garbage collection
-force_garbage_collection = False
+# By default force garbage collection
+force_garbage_collection = True
 
 master_seed = 105161
 potential_lapse=2.5
@@ -42,9 +44,11 @@ option_optim_params = {'dx': [20,20,1000,1,int],
                        'n_crystal_clusters': [2e3,1e2,2e3,1,int],
                        'nx_max': [1000,100,1000,10,int]}
 
+# Defaults for atol and rtol from scipy documentation (accessed 2025-05-03)
+# https://docs.scipy.org/doc/scipy/reference/generated/scipy.integrate.solve_ivp.html
 aerosol_optim_params = {'ode_solver': ['RK45',['RK23','RK45']],
-                        'ode_atol': [None,0,0.01,None,float],
-                        'ode_rtol': [None,1.0e-9,1.0e-3,None,float]}
+                        'ode_atol': [1.0e-6,0,1.0e-3,None,float],
+                        'ode_rtol': [1.0e-3,1.0e-6,1.0e-3,None,float]}
 
 for var, val_full in option_optim_params.items():
     default_opts[var] = val_full[0]
@@ -76,7 +80,7 @@ def sample_cases(param_set,n_cases):
         for param, data_def in param_set.items():
             if param == 'ode_solver':
                 # Special - this has to be chosen from a list
-                i_choice = rng.integers(0,len(data_def[1]),1)
+                i_choice = rng.integers(0,len(data_def[1]),1)[0]
                 new_case[param] = data_def[1][i_choice]
                 continue
             # Everything else has a continuous (or near-continuous) distribution
@@ -161,30 +165,40 @@ print(f'Reference integrated ice mass: {np.sum(ref_results):.5f} kg-hours')
 def fitness(case_results, case_timing):
     # Deviation from the true result is always bad
     result_error = np.abs(case_results/ref_results - 1.0)
-    result_score = 100.0 * (1.0 - np.nanmean(result_error))
+    # For the result score, we really want to stay within +/- 10%
+    # Score a 10% error as being warranted for a 100% reduction in time
+    error_threshold = 0.1
+    mean_error = np.nanmean(result_error)
+    weighted_error = (mean_error/error_threshold)**2
+    result_score = 100.0 * (1.0 - weighted_error)
     # Similarly, look for a "percentage time reduction"
     timing_score = 100.0 * (1.0 - (np.sum(case_timing) / np.sum(ref_timing)))
     # The higher the combined score, the better
-    return result_score + timing_score
+    return result_score + timing_score, (timing_score,result_score)
 
-n_configs = 5
+n_configs = 100
 option_configs = sample_cases(option_optim_params,n_configs)
 aerosol_configs = sample_cases(aerosol_optim_params,n_configs)
 scores = []
 best_config = None
 best_score = 0
-for i_config in range(n_configs):
-    clamp_opts = copy.deepcopy(default_opts)
-    for param, val in option_configs[i_config]:
-        clamp_opts[param] = val
-    clamp_opts['aerosol_extra_opts'] = aerosol_configs[i_config]
-    results,timing = trial(clamp_opts,sim_cases,verbose=False)
-    score = fitness(results,timing)
-    if score > best_score:
-        best_config = copy.deepcopy(clamp_opts)
-        print(f'New best configuration found! Score: {score}')
-    scores.append(score)
+with tqdm(total=n_configs) as pbar:
+    for i_config in range(n_configs):
+        clamp_opts = copy.deepcopy(default_opts)
+        for param, val in option_configs[i_config].items():
+            clamp_opts[param] = val
+        clamp_opts['aerosol_extra_opts'] = aerosol_configs[i_config]
+        results,timing = trial(clamp_opts,sim_cases,verbose=False)
+        score, scores_sep = fitness(results,timing)
+        if score > best_score:
+            best_score = score
+            best_config = copy.deepcopy(clamp_opts)
+            int_ice_mass = np.sum(results)
+            pbar.write(f'New best configuration found! Score: {score:.1f} [{np.sum(timing):0.1f} s, {int_ice_mass:0.5f} kg-hours: scores_sep {scores_sep[0]/100.0:5.1%}, {scores_sep[1]/100.0:5.1%}]')
+            import pickle
+            with open('best_config.pkl','wb+') as f:
+                pickle.dump(best_config,f)
+        scores.append(score)
+        gc.collect()
+        pbar.update(1)
 
-import pickle
-with open('best_config.pkl','wb+') as f:
-    pickle.dump(best_config,f)
