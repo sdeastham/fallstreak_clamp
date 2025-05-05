@@ -5,20 +5,11 @@ import copy
 import os
 import pickle
 import gc
+from time import time
 
-#import resource
-#resource.setrlimit(resource.RLIMIT_AS,int(4e9),int(8e9))
-#resource.setrlimit(resource.RLIMIT_VMEM,int(4e9),int(8e9))
-#resource.setrlimit(resource.RLIMIT_RSS,int(4e9),int(8e9))
-
-# Force the reference result to be recalculated?
-force_recalculate = False
 f_stored = 'stored_reference.npz'
 f_compare = 'stored_standard.npz'
 f_output = 'stored_test_{:06d}.npz'
-n_hours = 24 # Testing: 1. Production: 24
-n_cases = 50 # Testing: 3. Production: 50
-n_configs = 100 # Testing: 10. Production: 100
 
 # Test run reduces simulation time to one hour
 # and prints the options being tested each time
@@ -42,6 +33,7 @@ default_opts = dict(p_flight=238.5,shear=4.0e-3,dx=100,dy=10,layer_depth=1000,rn
 # For each parameter, define:
 # * Reference value
 # * Minimum value
+# * Maximum value
 # * Quantity to round to
 # * Datatype
 # option_params: options set as inputs to setup_case_layer
@@ -57,13 +49,6 @@ aerosol_optim_params = {'ode_solver': ['RK45',['RK23','RK45']],
                         'ode_atol': [1.0e-6,0,1.0e-3,None,float],
                         'ode_rtol': [1.0e-3,1.0e-6,1.0e-3,None,float]}
 
-for var, val_full in option_optim_params.items():
-    default_opts[var] = val_full[0]
-aero_extra = {}
-for var, val_full in aerosol_optim_params.items():
-    aero_extra[var] = val_full[0]
-default_opts['aerosol_extra_opts'] = aero_extra
-
 # These are simulation parameters which should be varied to verify that performance is consistent
 option_sim_params = {'layer_depth': [1000,500,1500,None,float],
                      'layer_rhi': [1.1,1.05,1.4,None,float],
@@ -72,14 +57,15 @@ option_sim_params = {'layer_depth': [1000,500,1500,None,float],
                      'reference_temperature': [205.0,200.0,225.0,None,float],
                      'shear': [4.0e-3,0.5e-3,8.0e-3,None,float]}
 
-if n_hours < 24:
-    print('WARNING: TEST ONLY (hours < 24)')
+for var, val_full in option_optim_params.items():
+    default_opts[var] = val_full[0]
+aero_extra = {}
+for var, val_full in aerosol_optim_params.items():
+    aero_extra[var] = val_full[0]
+default_opts['aerosol_extra_opts'] = aero_extra
 
-# Generate N test cases
-seed = 100100
-rng = np.random.default_rng(seed)
-
-def sample_cases(param_set,n_cases):
+# Functions
+def sample_cases(param_set,n_cases,rng):
     case_data = []
     for i_case in range(n_cases):
         new_case = {}
@@ -126,7 +112,6 @@ def isolated_sim(clamp_opts,verbose,dt_store,n_hours,q=None):
         history_data = {'t': sim.history.t.copy(), 'mass': sim.history.mass.copy()}
     return t_run,integrated_mass,history_data
 
-from time import time
 def trial(sim_opts,case_data,verbose=False):
     # Try out one set of parameters
     dt_store = sim_opts['time_step']
@@ -145,47 +130,8 @@ def trial(sim_opts,case_data,verbose=False):
         data_vec.append(extended_data)
     return result_vec, timing_vec, data_vec
 
-sim_cases = sample_cases(option_sim_params,n_cases)
-option_configs = sample_cases(option_optim_params,n_configs)
-aerosol_configs = sample_cases(aerosol_optim_params,n_configs)
-
-# To just print out the cases (not generally desired)
-if False:
-    for i_config in range(n_configs):
-        print(f'Configuration {i_config:d}')
-        clamp_opts = {}
-        for param, val in option_configs[i_config].items():
-            [param] = val
-        clamp_opts['aerosol_extra_opts'] = aerosol_configs[i_config]
-        print(clamp_opts)
-        print()
-    
-    for i_case, case in enumerate(sim_cases):
-        print(f'Case data {i_case:d}')
-        clamp_opts = {}
-        for var, val in case.items():
-            clamp_opts[var] = val
-        print(clamp_opts)
-        print()
-
-recalculate = force_recalculate or not os.path.isfile(f_stored)
-if not recalculate:
-    data = np.load(f_stored)
-    ref_results = data['results']
-    ref_timing = data['timing']
-    recalculate = recalculate or (len(ref_timing) != n_cases) or (data['seed'] != seed)
-
-# This can run either because data wasn't stored or it had the wrong setup
-if recalculate:
-    print('Regenerating reference data')
-    ref_results, ref_timing, ref_data = trial(default_opts,sim_cases,verbose=True)
-    np.savez(f_stored,results=ref_results,timing=ref_timing,seed=seed,data=ref_data)
-
-print(f'Reference time to run all {n_cases:d} tests: {np.sum(ref_timing):.1f} seconds')
-print(f'Reference integrated ice mass: {np.sum(ref_results):.5f} kg-hours')
-
-# Optimization
-def fitness(case_results, case_timing):
+# Fitness function - must return an overall score as well as the timing and result scores
+def fitness_simple(case_results, case_timing, case_data, ref_results, ref_timing, ref_data, error_threshold=0.1):
     if np.all(np.isnan(case_results)):
         # Case failed to finish
         return -np.inf, (-np.inf,-np.inf)
@@ -193,7 +139,6 @@ def fitness(case_results, case_timing):
     result_error = np.abs(case_results/ref_results - 1.0)
     # For the result score, we really want to stay within +/- 10%
     # Score a 10% error as being warranted for a 100% reduction in time
-    error_threshold = 0.1
     mean_error = np.nanmean(result_error)
     weighted_error = (mean_error/error_threshold)**2
     result_score = 100.0 * (1.0 - weighted_error)
@@ -202,52 +147,176 @@ def fitness(case_results, case_timing):
     # The higher the combined score, the better
     return result_score + timing_score, (timing_score,result_score)
 
-scores = []
-best_config = None
-best_score = 0
-with tqdm(total=n_configs,disable=verbose) as pbar:
-    for i_config in range(start_config,n_configs):
-        if verbose:
-            print(f'Configuration {i_config+1:5d} of {n_configs:5d}')
+def interp_mass(t_vec,m_vec,t_interp):
+    return np.interp(t_interp,t_vec,m_vec,right=0.0)
+
+from scipy.stats import linregress
+def fitness_r2(case_results, case_timing, case_data, ref_results, ref_timing, ref_data):
+    if np.all(np.isnan(case_results)):
+        # Case failed to finish
+        return -np.inf, (-np.inf,-np.inf)
+    # Use r2 as the score, based on interpolation at 5 minute intervals
+    t_interval = 300.0
+    n_max = 24*int(3600/t_interval)*len(case_results)
+    m_all_case = np.zeros(n_max) + np.nan
+    m_all_ref = np.zeros(n_max) + np.nan
+    i_hi = 0
+    for r_data, c_data in zip(ref_data,case_data):
+        t_max = max([np.nanmax(r_data['t']),np.nanmax(c_data['t'])])
+        # Interpolate at 5 minute intervals
+        t_interp = np.arange(0,int(t_max),int(t_interval))
+        i_lo = i_hi
+        i_hi += t_interp.size
+        m_all_case[i_lo:i_hi] = interp_mass(c_data['t'],c_data['mass'],t_interp)
+        m_all_ref[i_lo:i_hi] = interp_mass(r_data['t'],r_data['mass'],t_interp)
+    m_all_ref[np.isnan(m_all_ref)] = 0.0
+    m_all_case[np.isnan(m_all_case)] = 0.0
+    slope, intercept, r_value, p_value, std_err = linregress(m_all_ref,m_all_case)
+    result_score = 100.0 * (r_value * r_value)
+        
+    # Similarly, look for a "percentage time reduction"
+    timing_score = 100.0 * (1.0 - (np.sum(case_timing) / np.sum(ref_timing)))
+    # The higher the combined score, the better
+    return result_score + timing_score, (timing_score,result_score)
+
+def generate_cases(n_cases,n_configs,rng):
+    sim_cases = sample_cases(option_sim_params,n_cases,rng)
+    option_configs = sample_cases(option_optim_params,n_configs,rng)
+    aerosol_configs = sample_cases(aerosol_optim_params,n_configs,rng)
+    return sim_cases, option_configs, aerosol_configs
+
+# Optimization
+def run_optimization(n_cases,n_hours,n_configs,rng,seed,force_recalculate=False,dry_run=False):
+    if n_hours < 24:
+        print('WARNING: TEST ONLY (hours < 24)')
+    sim_cases, option_configs, aerosol_configs = generate_cases(n_cases,n_configs,rng)
+    
+    recalculate = force_recalculate or not os.path.isfile(f_stored)
+    if not recalculate:
+        data = np.load(f_stored,allow_pickle=True)
+        ref_results = data['results']
+        ref_timing = data['timing']
+        ref_data = data['data']
+        recalculate = recalculate or (len(ref_timing) != n_cases) or (data['seed'] != seed)
+
+    # This can run either because data wasn't stored or it had the wrong setup
+    if recalculate:
+        print('Regenerating reference data')
+        ref_results, ref_timing, ref_data = trial(default_opts,sim_cases,verbose=True)
+        np.savez(f_stored,results=ref_results,timing=ref_timing,seed=seed,data=ref_data)
+
+    print(f'Reference time to run all {n_cases:d} tests: {np.sum(ref_timing):.1f} seconds')
+    print(f'Reference integrated ice mass: {np.sum(ref_results):.5f} kg-hours')
+
+    # For simplicity
+    #fitness = lambda r, t, d :  fitness_simple(r,t,d,ref_results,ref_timing,ref_data)
+    fitness = lambda r, t, d :  fitness_r2(r,t,d,ref_results,ref_timing,ref_data)
+
+    scores = []
+    best_config = None
+    best_score = 0
+    with tqdm(total=n_configs,disable=verbose) as pbar:
+        for i_config in range(start_config,n_configs):
+            if verbose:
+                print(f'Configuration {i_config+1:5d} of {n_configs:5d}')
+            f_output_i = f_output.format(i_config)
+            # Was the test already run?
+            data_available = os.path.isfile(f_output_i)
+            if data_available:
+                saved_data = np.load(f_output_i,allow_pickle=True)
+                data_test = saved_data['data']
+                results = saved_data['results']
+                timing = saved_data['timing']
+                # Verify that the test was run for the same conditions!
+                data_available = (seed == saved_data['seed'] and len(results) == n_cases)
+            
+            # Generate the option set even if the test wasn't run (needed in case we keep it!)
+            clamp_opts = copy.deepcopy(default_opts)
+            for param, val in option_configs[i_config].items():
+                clamp_opts[param] = val
+            clamp_opts['aerosol_extra_opts'] = aerosol_configs[i_config]
+
+            # If the file was not there or if the previous test was not compatible, run the
+            # trial and save the results
+            if not data_available:
+                try:
+                    results,timing,data_test = trial(clamp_opts,sim_cases,verbose=verbose)
+                except KeyboardInterrupt:
+                    # Let these go through!
+                    raise
+                except:
+                    results = np.zeros(n_cases) + np.nan
+                    timing = np.zeros(n_cases) + np.inf
+                    data_test = []
+                # Save every test to allow different fitness scores to be tried out later
+                np.savez(f_output_i,results=results,timing=timing,seed=seed,data=data_test)
+
+            score, scores_sep = fitness(results,timing,data_test)
+            int_ice_mass = np.sum(results)
+            score_breakdown = ', '.join(['{:7.1%}'.format(x/100.0) for x in scores_sep])
+            pbar.write(f'Configuration {i_config:5d} test complete. Score: {score:5.1f} [{np.sum(timing):7.1f} s, {int_ice_mass:8.1f} kg-hours; breakdown: {score_breakdown:s}]')
+            if score > best_score:
+                best_score = score
+                best_config = copy.deepcopy(clamp_opts)
+                pbar.write(f' --> New best configuration found!')
+                with open('best_config.pkl','wb+') as f:
+                    pickle.dump(best_config,f)
+                np.savez(f_compare,results=results,timing=timing,seed=seed,data=data_test)
+            scores.append(score)
+            gc.collect()
+            pbar.update(1)
+
+# Embed in a functiont to avoid accidental overwrite
+def default_settings():
+    return dict(n_hours=24,n_cases=50,n_configs=100,seed=100100,force_recalculate=False)
+
+if __name__ == '__main__':
+    # Generate N test cases
+    settings = default_settings()
+    seed = settings['seed']
+    rng = np.random.default_rng(seed)
+    run_optimization(settings['n_cases'],settings['n_hours'],settings['n_configs'],
+                     rng,seed,settings['force_recalculate'])
+
+def score_all_stored(n_configs = 10000, fitness = None):
+    if fitness is None:
+        fitness = lambda r, t, d :  fitness_r2(r,t,d,ref_results,ref_timing,ref_data)
+    elif type(fitness) == str:
+        if fitness.lower() == 'r2':
+            fitness = lambda r, t, d :  fitness_r2(r,t,d,ref_results,ref_timing,ref_data)
+        elif fitness.lower() == 'simple':
+            fitness = lambda r, t, d :  fitness_simple(r,t,d,ref_results,ref_timing,ref_data)
+        else:
+            raise ValueError(f'Fitness evaluation function {fitness} not recognized.')
+    
+    # Load reference data
+    data = np.load(f_stored,allow_pickle=True)
+    ref_results = data['results']
+    ref_timing = data['timing']
+    ref_data = data['data']
+
+    # Scan over all possible configurations (up to 1e4 by default)
+    # Only return 1:N where N is the last valid one 
+    scores = []
+    r_scores = []
+    t_scores = []
+    last_valid = 0
+    for i_config in range(n_configs):
         f_output_i = f_output.format(i_config)
         # Was the test already run?
         data_available = os.path.isfile(f_output_i)
-        if data_available:
+        if not data_available:
+            score = np.nan
+            scores_sep = (np.nan,np.nan)
+        else:
             saved_data = np.load(f_output_i,allow_pickle=True)
             data_test = saved_data['data']
             results = saved_data['results']
             timing = saved_data['timing']
-            # Verify that the test was run for the same conditions!
-            data_available = (seed == saved_data['seed'] and len(results) == n_cases)
-        
-        # Generate the option set even if the test wasn't run (needed in case we keep it!)
-        clamp_opts = copy.deepcopy(default_opts)
-        for param, val in option_configs[i_config].items():
-            clamp_opts[param] = val
-        clamp_opts['aerosol_extra_opts'] = aerosol_configs[i_config]
-
-        # If the file was not there or if the previous test was not compatible, run the
-        # trial and save the results
-        if not data_available:
-            try:
-                results,timing,data_test = trial(clamp_opts,sim_cases,verbose=verbose)
-            except:
-                results = np.zeros(n_cases) + np.nan
-                timing = np.zeros(n_cases) + np.inf
-                data_test = []
-            # Save every test to allow different fitness scores to be tried out later
-            np.savez(f_output_i,results=results,timing=timing,seed=seed,data=data_test)
-
-        score, scores_sep = fitness(results,timing)
-        int_ice_mass = np.sum(results)
-        pbar.write(f'Configuration {i_config:5d} test complete. Score: {score:.1f} [{np.sum(timing):0.1f} s, {int_ice_mass:0.5f} kg-hours: scores_sep {scores_sep[0]/100.0:5.1%}, {scores_sep[1]/100.0:5.1%}]')
-        if score > best_score:
-            best_score = score
-            best_config = copy.deepcopy(clamp_opts)
-            pbar.write(f' --> New best configuration found!')
-            with open('best_config.pkl','wb+') as f:
-                pickle.dump(best_config,f)
-            np.savez(f_compare,results=results,timing=timing,seed=seed,data=data_test)
+            score, scores_sep = fitness(results,timing,data_test)
+            last_valid = i_config
         scores.append(score)
-        gc.collect()
-        pbar.update(1)
+        t_scores.append(scores_sep[0])
+        r_scores.append(scores_sep[1])
+
+    return scores[:last_valid], t_scores[:last_valid], r_scores[:last_valid]
