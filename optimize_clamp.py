@@ -112,7 +112,7 @@ def isolated_sim(clamp_opts,verbose,dt_store,n_hours,q=None):
         history_data = {'t': sim.history.t.copy(), 'mass': sim.history.mass.copy()}
     return t_run,integrated_mass,history_data
 
-def trial(sim_opts,case_data,verbose=False):
+def trial(sim_opts,case_data,verbose=False,n_hours=24):
     # Try out one set of parameters
     dt_store = sim_opts['time_step']
     result_vec = np.zeros(len(case_data)) + np.nan
@@ -179,18 +179,32 @@ def fitness_r2(case_results, case_timing, case_data, ref_results, ref_timing, re
     # The higher the combined score, the better
     return result_score + timing_score, (timing_score,result_score)
 
+def choose_fitness_function(fitness = None, data=None):
+    if data is None:
+        data = np.load(f_stored,allow_pickle=True)
+    ref_results = data['results']
+    ref_timing = data['timing']
+    ref_data = data['data']
+    if fitness is None:
+        fitness = lambda r, t, d :  fitness_r2(r,t,d,ref_results,ref_timing,ref_data)
+    elif type(fitness) == str:
+        if fitness.lower() == 'r2':
+            fitness = lambda r, t, d :  fitness_r2(r,t,d,ref_results,ref_timing,ref_data)
+        elif fitness.lower() == 'simple':
+            fitness = lambda r, t, d :  fitness_simple(r,t,d,ref_results,ref_timing,ref_data)
+        else:
+            raise ValueError(f'Fitness evaluation function {fitness} not recognized.')
+    return fitness
+
 def generate_cases(n_cases,n_configs,rng):
-    sim_cases = sample_cases(option_sim_params,n_cases,rng)
+    sim_cases = sample_cases(option_sim_params,n_cases,rng) if n_cases is not None else None
     option_configs = sample_cases(option_optim_params,n_configs,rng)
     aerosol_configs = sample_cases(aerosol_optim_params,n_configs,rng)
     return sim_cases, option_configs, aerosol_configs
 
 # Optimization
-def run_optimization(n_cases,n_hours,n_configs,rng,seed,force_recalculate=False,dry_run=False):
-    if n_hours < 24:
-        print('WARNING: TEST ONLY (hours < 24)')
-    sim_cases, option_configs, aerosol_configs = generate_cases(n_cases,n_configs,rng)
-    
+def run_reference(sim_cases,seed,force_recalculate=False):
+    n_cases = len(sim_cases)
     recalculate = force_recalculate or not os.path.isfile(f_stored)
     if not recalculate:
         data = np.load(f_stored,allow_pickle=True)
@@ -208,18 +222,22 @@ def run_optimization(n_cases,n_hours,n_configs,rng,seed,force_recalculate=False,
     print(f'Reference time to run all {n_cases:d} tests: {np.sum(ref_timing):.1f} seconds')
     print(f'Reference integrated ice mass: {np.sum(ref_results):.5f} kg-hours')
 
+    return ref_results, ref_timing, ref_data
+
+def test_generation(sim_cases,option_configs,aerosol_configs,fitness=None,data=None,best_config=None,best_score=0,generation_id="G0"):
     # For simplicity
     #fitness = lambda r, t, d :  fitness_simple(r,t,d,ref_results,ref_timing,ref_data)
-    fitness = lambda r, t, d :  fitness_r2(r,t,d,ref_results,ref_timing,ref_data)
+    #fitness = lambda r, t, d :  fitness_r2(r,t,d,ref_results,ref_timing,ref_data)
+    fitness = choose_fitness_function(fitness,data)
+    n_configs = len(option_configs)
+    n_cases = len(sim_cases)
 
     scores = []
-    best_config = None
-    best_score = 0
     with tqdm(total=n_configs,disable=verbose) as pbar:
         for i_config in range(start_config,n_configs):
             if verbose:
                 print(f'Configuration {i_config+1:5d} of {n_configs:5d}')
-            f_output_i = f_output.format(i_config)
+            f_output_i = generation_id + f_output.format(i_config)
             # Was the test already run?
             data_available = os.path.isfile(f_output_i)
             if data_available:
@@ -265,6 +283,54 @@ def run_optimization(n_cases,n_hours,n_configs,rng,seed,force_recalculate=False,
             scores.append(score)
             gc.collect()
             pbar.update(1)
+    return best_config, best_score, scores
+
+def reproduce(parent_A, parent_B, mutated, mutation_rate, rng):
+    out_dict = {}
+    gene_names = list(parent_A.keys())
+    choose_A = rng.random(len(gene_names)) < 0.5
+    # Whether or not mutation occurs is independent
+    mutate = rng.random(len(gene_names)) < mutation_rate
+    for i_key, key in enumerate(gene_names):
+        if mutate[i_key]:
+            out_dict[key] = mutated[key]
+        elif choose_A[i_key]:
+            out_dict[key] = parent_A[key]
+        else:
+            out_dict[key] = parent_B[key]
+    return out_dict
+        
+
+def breed_population(option_configs,aerosol_configs,scores,rng,survival_fraction=0.5,mutation_rate=0.01,keep_parents=False):
+    # Breeds the best-performing sets
+    assert not keep_parents, 'Retention of previous generation not yet implemented'
+    # Mutation rate: independent probability that any given gene will mutate randomly (i.e. is generated at random,
+    #                not from the parent genes)
+    # Survival fraction: fraction of the previous generation used in the new generation
+    # Rank from best to worst
+    n_per_generation = len(scores)
+    ranking = np.argsort(scores)[::-1]
+    # Ensure that we have an even number of parent candidates (prevents asexual reproduction)
+    n_breeding = int(np.floor(len(ranking) * survival_fraction * 0.5)) * 2
+    breed_order = rng.permutation(ranking[:n_breeding])
+    _, option_random, aerosol_random = generate_cases(None,n_per_generation,rng)
+    offset = 0
+    options_new = []
+    aerosol_new = []
+    for i_new in range(n_per_generation):
+        i_parent = i_new * 2 - offset
+        # We get one child per parent pair by default, so allow for
+        # repartnering each time we exhaust the pool
+        if i_new >= n_breeding:
+            breed_order = rng.permutation(breed_order)
+            offset += n_breeding
+        opts_A = option_configs[breed_order[i_parent]]
+        opts_B = option_configs[breed_order[i_parent+1]]
+        aero_A = aerosol_configs[breed_order[i_parent]]
+        aero_B = aerosol_configs[breed_order[i_parent+1]]
+        options_new.append(reproduce(opts_A,opts_B,option_random[i_new],mutation_rate,rng))
+        aerosol_new.append(reproduce(aero_A,aero_B,aerosol_random[i_new],mutation_rate,rng))
+    return options_new, aerosol_new
 
 # Embed in a functiont to avoid accidental overwrite
 def default_settings():
@@ -272,28 +338,49 @@ def default_settings():
 
 if __name__ == '__main__':
     # Generate N test cases
+    from sys import argv
     settings = default_settings()
+    if len(argv) > 1:
+        settings['n_cases'] = argv[1]
     seed = settings['seed']
     rng = np.random.default_rng(seed)
-    run_optimization(settings['n_cases'],settings['n_hours'],settings['n_configs'],
-                     rng,seed,settings['force_recalculate'])
+    n_per_generation = settings['n_configs']
+    sim_cases, option_configs, aerosol_configs = generate_cases(settings['n_cases'],n_per_generation,rng)
+    ref_results, ref_timing, ref_data = run_reference(sim_cases,seed,settings['force_recalculate'])
+    data = dict(results=ref_results,timing=ref_timing,data=ref_data)
+    
+    # Starting from an initial random choice, breed new candidates
+    best_config = None
+    best_score = 0
+    G_option_configs = copy.deepcopy(option_configs)
+    G_aerosol_configs = copy.deepcopy(aerosol_configs)
+    max_runs = 10
+    i_generation = 0
+    while best_score < 199.9:
+        if i_generation >= max_runs:
+            break
+        generation_id = f'G{i_generation:05d}'
+        if i_generation > 0:
+            # Breed the best cases together
+            G_option_configs, G_aerosol_configs = breed_population(G_option_configs,G_aerosol_configs,scores,mutation_rate=0.01,survival_fraction=0.5,rng=rng,keep_parents=False)
+        else:
+            # First generation - no identifier
+            generation_id=''
+        best_config, best_score, scores = test_generation(sim_cases,G_option_configs,G_aerosol_configs,fitness=None,data=data,best_config=best_config,best_score=best_score,generation_id=generation_id)
+        i_generation += 1
+    print(f'Optimization halted after {i_generation:d} generations. Best score was {best_score:.1f} with configuration as follows:')
+    for key, val in best_config.items():
+        # Skip simulation parameters
+        if key in option_sim_params.keys():
+            continue
+        print(f' --> {key:20s}: {val}')
 
 def score_all_stored(n_configs = 10000, fitness = None):
-    if fitness is None:
-        fitness = lambda r, t, d :  fitness_r2(r,t,d,ref_results,ref_timing,ref_data)
-    elif type(fitness) == str:
-        if fitness.lower() == 'r2':
-            fitness = lambda r, t, d :  fitness_r2(r,t,d,ref_results,ref_timing,ref_data)
-        elif fitness.lower() == 'simple':
-            fitness = lambda r, t, d :  fitness_simple(r,t,d,ref_results,ref_timing,ref_data)
-        else:
-            raise ValueError(f'Fitness evaluation function {fitness} not recognized.')
     
-    # Load reference data
-    data = np.load(f_stored,allow_pickle=True)
-    ref_results = data['results']
-    ref_timing = data['timing']
-    ref_data = data['data']
+    if fitness is None or type(fitness) == str:
+        # Load reference data
+        data = np.load(f_stored,allow_pickle=True)
+        fitness = choose_fitness_function(fitness,data)
 
     # Scan over all possible configurations (up to 1e4 by default)
     # Only return 1:N where N is the last valid one 
