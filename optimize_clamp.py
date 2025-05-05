@@ -210,8 +210,12 @@ with tqdm(total=n_configs,disable=verbose) as pbar:
         for param, val in option_configs[i_config].items():
             clamp_opts[param] = val
         clamp_opts['aerosol_extra_opts'] = aerosol_configs[i_config]
-        results,timing,data_test = trial(clamp_opts,sim_cases,verbose=verbose)
-        score, scores_sep = fitness(results,timing)
+        try:
+            results,timing,data_test = trial(clamp_opts,sim_cases,verbose=verbose)
+            score, scores_sep = fitness(results,timing)
+        except:
+            score = -np.inf
+            scores_sep = (-np.inf,-np.inf)
         int_ice_mass = np.sum(results)
         pbar.write(f'Configuration {i_config:5d} test complete. Score: {score:.1f} [{np.sum(timing):0.1f} s, {int_ice_mass:0.5f} kg-hours: scores_sep {scores_sep[0]/100.0:5.1%}, {scores_sep[1]/100.0:5.1%}]')
         if score > best_score:
