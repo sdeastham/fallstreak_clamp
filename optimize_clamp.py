@@ -186,6 +186,9 @@ print(f'Reference integrated ice mass: {np.sum(ref_results):.5f} kg-hours')
 
 # Optimization
 def fitness(case_results, case_timing):
+    if np.all(np.isnan(case_results)):
+        # Case failed to finish
+        return -np.inf, (-np.inf,-np.inf)
     # Deviation from the true result is always bad
     result_error = np.abs(case_results/ref_results - 1.0)
     # For the result score, we really want to stay within +/- 10%
@@ -210,29 +213,32 @@ with tqdm(total=n_configs,disable=verbose) as pbar:
         # Was the test already run?
         data_available = os.path.isfile(f_output_i)
         if data_available:
-            saved_data = np.load(f_output_i)
+            saved_data = np.load(f_output_i,allow_pickle=True)
             data_test = saved_data['data']
             results = saved_data['results']
             timing = saved_data['timing']
             # Verify that the test was run for the same conditions!
             data_available = (seed == saved_data['seed'] and len(results) == n_cases)
         
+        # Generate the option set even if the test wasn't run (needed in case we keep it!)
+        clamp_opts = copy.deepcopy(default_opts)
+        for param, val in option_configs[i_config].items():
+            clamp_opts[param] = val
+        clamp_opts['aerosol_extra_opts'] = aerosol_configs[i_config]
+
         # If the file was not there or if the previous test was not compatible, run the
         # trial and save the results
         if not data_available:
-            clamp_opts = copy.deepcopy(default_opts)
-            for param, val in option_configs[i_config].items():
-                clamp_opts[param] = val
-            clamp_opts['aerosol_extra_opts'] = aerosol_configs[i_config]
             try:
                 results,timing,data_test = trial(clamp_opts,sim_cases,verbose=verbose)
-                score, scores_sep = fitness(results,timing)
             except:
-                score = -np.inf
-                scores_sep = (-np.inf,-np.inf)
+                results = np.zeros(n_cases) + np.nan
+                timing = np.zeros(n_cases) + np.inf
                 data_test = []
             # Save every test to allow different fitness scores to be tried out later
             np.savez(f_output_i,results=results,timing=timing,seed=seed,data=data_test)
+
+        score, scores_sep = fitness(results,timing)
         int_ice_mass = np.sum(results)
         pbar.write(f'Configuration {i_config:5d} test complete. Score: {score:.1f} [{np.sum(timing):0.1f} s, {int_ice_mass:0.5f} kg-hours: scores_sep {scores_sep[0]/100.0:5.1%}, {scores_sep[1]/100.0:5.1%}]')
         if score > best_score:
