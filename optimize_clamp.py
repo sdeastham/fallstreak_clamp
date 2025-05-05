@@ -321,9 +321,10 @@ def breed_population(option_configs,aerosol_configs,scores,rng,survival_fraction
         i_parent = i_new * 2 - offset
         # We get one child per parent pair by default, so allow for
         # repartnering each time we exhaust the pool
-        if i_new >= n_breeding:
+        if i_parent >= n_breeding:
             breed_order = rng.permutation(breed_order)
             offset += n_breeding
+            i_parent -= n_breeding
         opts_A = option_configs[breed_order[i_parent]]
         opts_B = option_configs[breed_order[i_parent+1]]
         aero_A = aerosol_configs[breed_order[i_parent]]
@@ -367,6 +368,7 @@ if __name__ == '__main__':
             # First generation - no identifier
             generation_id=''
         best_config, best_score, scores = test_generation(sim_cases,G_option_configs,G_aerosol_configs,fitness=None,data=data,best_config=best_config,best_score=best_score,generation_id=generation_id)
+        np.savez(f'G{i_generation:05d}_configs.npz',sim_cases=sim_cases,option_configs=G_option_configs,aerosol_configs=G_aerosol_configs,scores=scores)
         i_generation += 1
     print(f'Optimization halted after {i_generation:d} generations. Best score was {best_score:.1f} with configuration as follows:')
     for key, val in best_config.items():
