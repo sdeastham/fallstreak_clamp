@@ -206,16 +206,33 @@ with tqdm(total=n_configs,disable=verbose) as pbar:
     for i_config in range(start_config,n_configs):
         if verbose:
             print(f'Configuration {i_config+1:5d} of {n_configs:5d}')
-        clamp_opts = copy.deepcopy(default_opts)
-        for param, val in option_configs[i_config].items():
-            clamp_opts[param] = val
-        clamp_opts['aerosol_extra_opts'] = aerosol_configs[i_config]
-        try:
-            results,timing,data_test = trial(clamp_opts,sim_cases,verbose=verbose)
-            score, scores_sep = fitness(results,timing)
-        except:
-            score = -np.inf
-            scores_sep = (-np.inf,-np.inf)
+        f_output_i = f_output.format(i_config)
+        # Was the test already run?
+        data_available = os.path.isfile(f_output_i)
+        if data_available:
+            saved_data = np.load(f_output_i)
+            data_test = saved_data['data']
+            results = saved_data['results']
+            timing = saved_data['timing']
+            # Verify that the test was run for the same conditions!
+            data_available = (seed == saved_data['seed'] and len(results) == n_cases)
+        
+        # If the file was not there or if the previous test was not compatible, run the
+        # trial and save the results
+        if not data_available:
+            clamp_opts = copy.deepcopy(default_opts)
+            for param, val in option_configs[i_config].items():
+                clamp_opts[param] = val
+            clamp_opts['aerosol_extra_opts'] = aerosol_configs[i_config]
+            try:
+                results,timing,data_test = trial(clamp_opts,sim_cases,verbose=verbose)
+                score, scores_sep = fitness(results,timing)
+            except:
+                score = -np.inf
+                scores_sep = (-np.inf,-np.inf)
+                data_test = []
+            # Save every test to allow different fitness scores to be tried out later
+            np.savez(f_output_i,results=results,timing=timing,seed=seed,data=data_test)
         int_ice_mass = np.sum(results)
         pbar.write(f'Configuration {i_config:5d} test complete. Score: {score:.1f} [{np.sum(timing):0.1f} s, {int_ice_mass:0.5f} kg-hours: scores_sep {scores_sep[0]/100.0:5.1%}, {scores_sep[1]/100.0:5.1%}]')
         if score > best_score:
@@ -225,8 +242,6 @@ with tqdm(total=n_configs,disable=verbose) as pbar:
             with open('best_config.pkl','wb+') as f:
                 pickle.dump(best_config,f)
             np.savez(f_compare,results=results,timing=timing,seed=seed,data=data_test)
-        np.savez(f_output.format(i_config),results=results,timing=timing,seed=seed,data=data_test)
         scores.append(score)
         gc.collect()
         pbar.update(1)
-
