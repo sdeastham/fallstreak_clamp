@@ -109,6 +109,10 @@ class aerosol:
         # homogeneous in the x-direction.
         self.yx_scaling = yx_scaling
 
+        # If negative values are found, should the simulation proceed (taking the deficit
+        # from the contrail) or fail?
+        self.allow_negative_values = False
+
         # Clear pre-calculated quantities
         self.clear()
     
@@ -553,8 +557,21 @@ class aerosol:
             new_cell_mass -= new_cluster_mass[i_cluster] * sharing
         new_cluster_mass[is_negative] = 0.0
 
-        # Ensure that we didn't cause a negative humidity
-        assert np.min(new_cell_mass) >= 0.0, 'Humidity field has become negative. Reduce timestep or tighten solver tolerances'
+        # Ensure that we didn't cause a negative humidity. If this does happen, take
+        # the deficit from the other clusters. Highly non-ideal but allows the sim to
+        # continue.
+        cell_mass_deficit = np.sum(new_cell_mass[new_cell_mass<0.0])
+        if cell_mass_deficit < 0.0:
+            if not self.allow_negative_values:
+                raise ValueError('Humidity field has become negative. Reduce timestep or tighten solver tolerances')
+            total_cluster_mass = np.sum(new_cluster_mass)
+            if total_cluster_mass > -cell_mass_deficit:
+                # Contrail evaporates
+                new_cluster_mass[...] = 0.0
+            else:
+                deficit_ratio = (total_cluster_mass+cell_mass_deficit)/total_cluster_mass
+                new_cluster_mass *= deficit_ratio
+            new_cell_mass = np.maximum(0.0,new_cell_mass)
 
         # Change kg to instead be molec/cm3
         # kg -> mol -> mol/m3 -> molec/m3 -> molec/cm3
