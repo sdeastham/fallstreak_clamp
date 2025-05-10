@@ -64,11 +64,18 @@ class simulator_obj:
             raise ValueError('Met type not recognized')
         
         # Need this to establish the aerosol population
-        self.rng = np.random.default_rng(rng_seed)
+        if isinstance(rng_seed,int) or rng_seed is None:
+            self.rng = np.random.default_rng(rng_seed)
+            self.seed = rng_seed 
+        elif isinstance(rng_seed,np.random.Generator):
+            # Undocumented - can pass an rng directly to the simulator
+            self.rng = rng_seed
+            self.seed = None
+        else:
+            raise ValueError('Invalid RNG seed provided.')
         
         # To allow simulator to be stored and loaded,
         # save one-time configuration variables
-        self.seed = rng_seed 
         self.share_initial_water = share_initial_water
         self.init_lognormal = init_lognormal
         

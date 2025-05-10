@@ -15,7 +15,7 @@ default_opts = dict(p_flight=238.5,shear=4.0e-3,dx=100,dy=10,layer_depth=1000,rn
                     n_crystal_clusters=int(1e3),r_init=1.0e-9,
                     time_step=300.0, reference_temperature=205.0,
                     layer_rhi=1.1, subsat_rhi=0.4,
-                    soot_ei=1e15, lapse_rate=-9.81+potential_lapse*0.665,
+                    soot_ei=1e14, lapse_rate=-9.81+potential_lapse*0.665,
                     flight_velocity=237.0,fuel_rate=5.78*1.0e-3*237.0,
                     store_point_timeseries=False)
 
@@ -46,7 +46,7 @@ def run_cases(option_list=None,output_dir=None):
     else:
         option_subset = {}
         for key in option_list:
-            option_subset[key] = option_list[key]
+            option_subset[key] = options[key]
     
     save_output = output_dir is not None
     
@@ -92,7 +92,71 @@ def run_cases(option_list=None,output_dir=None):
                                                      'name': sim_name}
     return mini_results
 
+# Reference should be generated with a seed of 810514
+ref_results = {'runtime': 10.2524104,
+               'integrated mass': 41.8760652,
+               'integrated area': 8117.0599570,
+               'lifetime': 18.8000000}
+
+def run_metrics(history):
+    units = {'runtime': 's',
+             'integrated mass': 'kg-hours',
+             'integrated area': 'm2-hours',
+             'lifetime': 'hours'}
+    stats = {}
+    stats['runtime'] = np.nan
+    n_t = len(history.t_vec) - 1
+    dt = np.diff(history.t_vec)[:(n_t-1)] / 3600.0 # Convert to hours
+    stats['integrated mass'] = np.nansum(dt * history.mass[1:n_t])
+    stats['integrated area'] = np.nansum(dt * history.area[1:n_t])
+    stats['lifetime'] = history.t[n_t] / 3600.0
+    return stats, units
+
+def run_reference_case(master_seed=None,n_tests=10):
+    from time import time
+    from tqdm import tqdm
+    if master_seed is None:
+        rng_seed = None
+    else:
+        rng_seed = np.random.default_rng(master_seed)
+    average_stats = {}
+    for key in ref_results.keys():
+        average_stats[key] = np.zeros(n_tests)
+    print(f'Running {n_tests:d} tests of current standard configuration. Seed: {master_seed}')
+    with tqdm(total=n_tests) as pbar:
+        for i_test in range(n_tests):
+            clamp_opts = copy.deepcopy(default_opts)
+            clamp_opts['rng_seed'] = rng_seed
+            simulator = setup_case_layer(**clamp_opts)
+            t0 = time()
+            simulator.run_case(n_seconds=24*3600,dt_store=300,verbose=False)
+            t1 = time()
+            sim_stats, units = run_metrics(simulator.history)
+            sim_stats['runtime'] = t1 - t0
+            for key, val in sim_stats.items():
+                average_stats[key][i_test] = val
+            pbar.update(1)
+    print(f'Run complete. Comparison to reference case:')
+    for key, val_vec in average_stats.items():
+        mean = np.mean(val_vec)
+        diff = (mean/ref_results[key] - 1.0)
+        std_dev_pcg = np.std(val_vec)/mean
+        # Longer format
+        if master_seed is not None:
+            print(f'{key:20s}: {mean:15.7f} {units[key]:9s} [SD: {std_dev_pcg:8.2%}; {diff:8.2%} change from reference]')
+        else:
+            print(f'{key:20s}: {mean:8.1f} {units[key]:9s} [SD: {std_dev_pcg:8.2%}; {diff:8.2%} change from reference]')
+
 if __name__ == '__main__':
-    output_dir = 'clamp_test_output'
-    option_list = None
-    run_cases(option_list,output_dir)
+    from sys import argv
+    if len(argv) > 1:
+        test_type = argv[1].lower()
+    else:
+        test_type = 'point'
+    if test_type == 'sweep':
+        output_dir = 'clamp_test_output'
+        option_list = None
+        run_cases(option_list,output_dir)
+    elif test_type == 'point':
+        # Set master_seed to 810514 if you want to generate the reference case
+        run_reference_case(n_tests=10,master_seed=None)
