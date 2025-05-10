@@ -12,7 +12,7 @@ class history_data_obj:
         # Store the dimensions of arrays which might be extended over time
         self.i_store = 0
         self.n_max = n_t
-        n_pts = n_clusters_max
+        self.n_pts = n_clusters_max
         
         # Registries of variables with different dimensionalities
         self.vars_1d = [] # 1D vectors which change size over time
@@ -30,12 +30,15 @@ class history_data_obj:
             self.vars_p += ['x','y','radius','rhi']
             self.vars_p += ['crystals_per_cluster']
         
+        self.initialize_storage()
+
+    def initialize_storage(self):
         for var in self.vars_0d:
-            setattr(self,var,np.zeros(n_t) + np.nan)
+            setattr(self,var,np.zeros(self.n_max) + np.nan)
         for var in self.vars_1d + self.vars_2d:
             setattr(self,var,[])
         for var in self.vars_p:
-            setattr(self,var,np.zeros((n_t,n_pts)) + np.nan)
+            setattr(self,var,np.zeros((self.n_max,self.n_pts)) + np.nan)
             
         self.store_iwc = 'iwc_grid' in self.vars_2d
         self.store_rhi = 'rhi_grid' in self.vars_2d
@@ -46,6 +49,13 @@ class history_data_obj:
     @property
     def name(self):
         return 'history'
+    
+    @property
+    def config(self):
+        config = {}
+        for key in ['vars_0d','vars_1d','vars_2d','vars_p','n_max','store_point_timeseries']:
+            config[key] = getattr(self,key)
+        return config
     
     def save(self,f,save_2d=True):
         # Serialize the object with just enough data to recover it

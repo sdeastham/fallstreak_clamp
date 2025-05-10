@@ -43,6 +43,11 @@ class aerosol:
         # For testing only
         self.allow_settling = allow_settling
         
+        # Store these for reconstruction
+        self.mesh_init = mesh_init
+        self.plume_width = plume_width
+        self.plume_depth = plume_depth
+
         # Should points be evenly (True) or randomly (False) spread?
         if mesh_init:
             # Need to slightly adjust the number of clusters if not a perfect square
@@ -120,8 +125,20 @@ class aerosol:
     def name(self):
         return 'aerosol'
     
+    @property
+    def config(self):
+        '''Returns configuration data necessary to rebuild the object.
+        '''
+        config = {}
+        for key in ['allow_settling','allow_negative_values','yx_scaling','ode_atol','ode_rtol',
+                    'ode_max_step','ode_modifiers','ode_solver','assignment_approach','habit',
+                    'velocity_calculation','n_clusters','mesh_init','plume_width','plume_depth']:
+            config[key] = getattr(self,key)
+        return config
+    
     def update_habit(self,habit,aux_factor=None):
         habit_l = habit.lower()
+        self.habit = habit_l
         if habit_l == 'droxtal':
             # Treat droxtals like spheres
             self.capacitance_factor = 1.0

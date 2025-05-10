@@ -59,9 +59,9 @@ class grid_obj:
     def config(self):
         '''Returns configuration data necessary to rebuild the object.
         '''
-        return {'dx': self.grid.dx,
-                'dy': self.grid.dy,
-                'x0': self.grid.x_edge[0],
-                'y0': self.grid.y_edge[0],}
+        return {'dx': self.dx,
+                'dy': self.dy,
+                'x0': self.x_edge[0],
+                'y0': self.y_edge[0],}
             
         

@@ -30,6 +30,13 @@ class met_obj:
     def name(self):
         return 'met'
     
+    @property
+    def config(self):
+        # Met object is not designed to be stored, other than indicating what
+        # flavour of object it is.
+        config = {'met_type': 'arbitrary'}
+        return config
+    
     def update_time(self,dt: float):
         self.t_current += timedelta(seconds=dt)
     

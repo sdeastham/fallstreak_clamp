@@ -28,6 +28,15 @@ class met_obj:
     def name(self):
         return 'met'
     
+    @property
+    def config(self):
+        '''Returns configuration data necessary to rebuild the object.
+        '''
+        # Met object is not designed to be stored, other than indicating what
+        # flavour of object it is.
+        config = {'met_type': 'layer'}
+        return config
+    
     def update_time(self,dt_seconds: float):
         self.t_current += timedelta(seconds=dt_seconds)
     
