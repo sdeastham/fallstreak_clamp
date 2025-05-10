@@ -116,6 +116,10 @@ class aerosol:
         # Clear pre-calculated quantities
         self.clear()
     
+    @property
+    def name(self):
+        return 'aerosol'
+    
     def update_habit(self,habit,aux_factor=None):
         habit_l = habit.lower()
         if habit_l == 'droxtal':

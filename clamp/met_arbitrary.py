@@ -25,7 +25,11 @@ class met_obj:
             t_init = datetime(2019,1,1,0,0,0)
         self.t_init = t_init
         self.t_current = t_init
-        
+    
+    @property
+    def name(self):
+        return 'met'
+    
     def update_time(self,dt: float):
         self.t_current += timedelta(seconds=dt)
     

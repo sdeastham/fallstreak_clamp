@@ -7,6 +7,10 @@ class grid_obj:
         self.initialize_y(y_range,dy)
         self.update_2d()
         
+    @property
+    def name(self):
+        return 'grid'
+        
     def update_x(self,x_range,dx,force_2d=False):
         x_edge = np.arange(x_range[0],x_range[1]+dx/10,dx)
         self.dx = x_edge[1] - x_edge[0]
@@ -50,3 +54,14 @@ class grid_obj:
         self.dx_vec *= scale_factor
         self.x_mid *= scale_factor
         self.update_2d()
+    
+    @property
+    def config(self):
+        '''Returns configuration data necessary to rebuild the object.
+        '''
+        return {'dx': self.grid.dx,
+                'dy': self.grid.dy,
+                'x0': self.grid.x_edge[0],
+                'y0': self.grid.y_edge[0],}
+            
+        

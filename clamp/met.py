@@ -24,6 +24,10 @@ class met_obj:
         self.t_init = t_init
         self.t_current = t_init
     
+    @property
+    def name(self):
+        return 'met'
+    
     def update_time(self,dt_seconds: float):
         self.t_current += timedelta(seconds=dt_seconds)
     

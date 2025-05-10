@@ -43,6 +43,10 @@ class history_data_obj:
         self.store_radius = 'r_grid' in self.vars_2d
         self.store_area = 'area_grid' in self.vars_2d
     
+    @property
+    def name(self):
+        return 'history'
+    
     def save(self,f,save_2d=True):
         # Serialize the object with just enough data to recover it
         save_dict = dict()

@@ -5,13 +5,15 @@ import atm_physics
 from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
 
 from clamp.aerosol import aerosol
-#from clamp.aerosol import aerosol_air_share as aerosol
 from clamp.grid import grid_obj
 from clamp.history import history_data_obj
 from clamp.contrail_properties import contrail_init
 
 from warnings import warn
 from time import time
+
+# Use YAML for configuration storage
+import ruamel.yaml
 
 # Provide the option to force garbage collection
 import gc
@@ -64,6 +66,12 @@ class simulator_obj:
         # Need this to establish the aerosol population
         self.rng = np.random.default_rng(rng_seed)
         
+        # To allow simulator to be stored and loaded,
+        # save one-time configuration variables
+        self.seed = rng_seed 
+        self.share_initial_water = share_initial_water
+        self.init_lognormal = init_lognormal
+        
         grid = grid_obj(**grid_opts)
         met = met_obj(grid,**met_opts)
         aerosol_pop = aerosol(**aerosol_opts,rng=self.rng)
@@ -105,7 +113,39 @@ class simulator_obj:
 
         # Uncodumented option: if set to true, garbage collection is forced at the start of each time step
         self.force_garbage_collection = False
+    
+    @property
+    def name(self):
+        return 'simulator'
+    
+    def store_config(self,filename,append=True):
+        '''Stores the configuration data of the simulator in a file (created if not found). Arguments:
+        filename -- location to store the file (string). A .yaml extension is applied if not given.
+        append -- whether to append to the file or start a new one (default: True).
+        '''
+        if not filename.endswith('.yaml'):
+            savename = filename + '.yaml'
         
+        yaml = ruamel.yaml.YAML()
+        if os.path.isfile(savename):
+            yaml.load(savename)
+        
+        yaml.default_flow_style = False
+        sim_data = {}
+        for var in ['seed','share_initial_water','init_lognormal','dt_default','nx_max','gridded_vars',
+                    'segment_length','store_point_timeseries','force_garbage_collection','check_rhi']:
+            sim_data[var] = getattr(self,var)
+        
+        config_data['grid'] = self.grid.config
+        
+        with open(savename,'w+') as f:
+            yaml.dump(config_data,f)
+        
+#        config_data = {'dx': self.grid.dx,
+#                       'dy': self.grid.dy,
+#                       'x0': self.grid.x_edge[0],
+#                       'y0': self.grid.y_edge[0],}
+    
     def advance(self,dt=None,subcycle=True,extension_factor=5.0):
         if self.force_garbage_collection:
             # Warning - incurs overhead! Useful however if on a system where
@@ -560,7 +600,6 @@ def setup_case_apcemm(f_apcemm: str, **kwargs):
     return setup_case_arbitrary(**clamp_opts)
     
 def read_apcemm_file(f_path,run_dir=None):
-    import ruamel.yaml
     import xarray as xr
     # f_path:  filepath of input.yaml for APCEMM
     # run_dir: location from which APCEMM will be run. Default: dirname(f_path)

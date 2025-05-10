@@ -40,13 +40,28 @@ options = {'shear': shear_vec,
            'soot_ei': [np.power(10.0,float(x)) for x in ei_vec],
            'layer_rhi': [x/100.0 for x in rhi_vec]}
 
-if __name__ == '__main__':
-    n_cases = np.sum([len(x) for x in options.values()])
-    output_dir = 'clamp_test_output'
-    print(f'Running {n_cases:d} cases. Output will be saved to "{output_dir:s}".')
-    if not os.path.isdir(output_dir):
-        os.mkdir(output_dir)
-    for option_name, values in options.items():
+def run_cases(option_list=None,output_dir=None):
+    if option_list is None:
+        option_subset = options
+    else:
+        option_subset = {}
+        for key in option_list:
+            option_subset[key] = option_list[key]
+    
+    save_output = output_dir is not None
+    
+    n_cases = np.sum([len(x) for x in option_subset.values()])
+    print(f'Running {n_cases:d} cases.')
+    if save_output:
+        print(f'Output will be saved to "{output_dir:s}".')
+        if not os.path.isdir(output_dir):
+            os.mkdir(output_dir)
+    else:
+        print('Output will not be saved.')
+    
+    mini_results = {}
+    for option_name, values in option_subset.items():
+        mini_results[option_name] = {}
         for option_val in values:
             clamp_opts = copy.deepcopy(default_opts)
             clamp_opts[option_name] = option_val
@@ -57,13 +72,27 @@ if __name__ == '__main__':
             ei_power = np.log10(clamp_opts['soot_ei'])
             sim_name = f'S{rhi-100:.0f}T{temperature:.0f}D{depth:.0f}s{shear*1.0e3:.0f}E{ei_power:.0f}'
             
-            f_name = os.path.join(output_dir,f'{sim_name:s}.npz')
-            if os.path.isfile(f_name):
-                print(sim_name + ' [skipping]')
-                continue
+            if save_output:
+                f_name = os.path.join(output_dir,f'{sim_name:s}.npz')
+                if os.path.isfile(f_name):
+                    print(sim_name + ' [skipping]')
+                    continue
 
             print(sim_name)
             #simulators[sim_name] = clamp.setup_case(**clamp_opts)
             simulator = setup_case_layer(**clamp_opts)
             simulator.run_case(n_seconds=24*3600,dt_store=300)
-            simulator.history.save(f_name,save_2d=False)
+            
+            if save_output:
+                simulator.history.save(f_name,save_2d=False)
+            
+            # Store basic output to return to the user
+            mini_results[option_name][option_val] = {'t':    simulator.history.t,
+                                                     'mass': simulator.history.mass,
+                                                     'name': sim_name}
+    return mini_results
+
+if __name__ == '__main__':
+    output_dir = 'clamp_test_output'
+    option_list = None
+    run_cases(option_list,output_dir)
