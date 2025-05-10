@@ -49,6 +49,19 @@ except:
             if self.verbose:
                 print('Simulation complete.')
 
+# Function description taken from https://stackoverflow.com/a/7205107/2092484
+def merge(a: dict, b: dict, path=[]):
+    # Recursively merge dictionaries
+    for key in b:
+        if key in a:
+            if isinstance(a[key], dict) and isinstance(b[key], dict):
+                merge(a[key], b[key], path + [str(key)])
+            elif a[key] != b[key]:
+                raise Exception('Conflict at ' + '.'.join(path + [str(key)]))
+        else:
+            a[key] = b[key]
+    return a
+
 # CLAMP
 # Contrail Layer Approximation using Multi-crystal Parcels
 class simulator_obj:
@@ -144,19 +157,25 @@ class simulator_obj:
         if not filename.endswith('.yaml'):
             savename = filename + '.yaml'
         
+        config_data = {}
         yaml = ruamel.yaml.YAML()
+
+        # Load the file if it already exists
         if os.path.isfile(savename):
             if not append:
                 raise FileExistsError(f'File {savename} already exists.')
-            yaml.load(savename)
+            with open(savename,'r') as f:
+                config_data = yaml.load(f)
         
         yaml.default_flow_style = False
         
-        config_data = {}
-        for component in [self,self.met.grid,self.aerosol,self.met,self.history]:
+        for component in [self,self.met.grid,self.aerosol,self.history]:
             if component is None:
                 continue
-            config_data[component.name] = component.config
+            if component.name in config_data.keys():
+                merge(config_data[component.name],component.config)
+            else:
+                config_data[component.name] = component.config
         
         def convert_floats(d):
             for k, v in d.items():
@@ -169,26 +188,58 @@ class simulator_obj:
 
         with open(savename,'w+') as f:
             yaml.dump(config_data,f)
-        
-    @classmethod
-    def load_config(cls, filename: str,
-                    # Met specification
-                    met_type: str, met_opts: dict,
-                    # Flight specification
-                    p_flight: float, flight_velocity: float=237.0, fuel_rate: float=5.78*1.0e-3*237.0,
-                    soot_ei: float=1.0e12, wing_span: float=63.0, ei_h2o: float=1.25,
-                    # Other options
-                    r_init: float = 1.0e-9, activation_fraction: float=1.0,
-                    x_range=[-1500.0,1500.0], y_range=[-1500.0,200.0],
-                    **kwargs):
-        '''Initalize a simulation using a stored simulator configuration
-        '''
-        if not filename.endswith('.yaml'):
-            savename = filename + '.yaml'
 
-        yaml = ruamel.yaml.YAML()
-        with open(savename,'r') as f:
-            config = yaml.load(f)
+    @staticmethod
+    def read_config(filenames):
+        '''Read one or more YAML configuration files into a single dictionary
+        '''
+        if isinstance(filenames, str):
+            filenames = [filenames]
+
+        config = {}
+
+        for filename in filenames:
+            if not filename.endswith('.yaml'):
+                savename = filename + '.yaml'
+
+            yaml = ruamel.yaml.YAML()
+            with open(savename,'r') as f:
+                config_add = yaml.load(f)
+            merge(config,config_add)
+
+        # Check that we have all the major fields
+        missing = []
+        for field_check in ['flight','simulator','met']:
+            if field_check not in config.keys():
+                missing.append(field_check)
+        assert len(missing) == 0, f'Missing the following field(s) from the configuration file(s): {", ".join(missing):s}'
+        return config
+
+    @classmethod
+    def init_from_file(cls, filenames, **kwargs):
+        '''Initalize a simulation using a simulator configuration stored in a YAML file - or
+        multiple files, if desired.
+        filenames -- path(s) to YAML file(s) containing the configuration data for 
+        '''
+        config = cls.read_config(filenames)
+
+        return cls.init_from_config(config, **kwargs)
+    
+    @classmethod
+    def init_from_config(cls, simulator_config: dict,
+                         r_init: float = 1.0e-9, activation_fraction: float=1.0,
+                         x_range=[-1500.0,1500.0], y_range=[-1500.0,200.0]):
+        
+        # Unpack the options
+        flight_opts = simulator_config['flight']
+        met_opts    = simulator_config['met']['arguments']
+
+        p_flight        = flight_opts['p_flight']
+        flight_velocity = flight_opts['flight_velocity']
+        fuel_rate       = flight_opts['fuel_rate']
+        soot_ei         = flight_opts['soot_ei']
+        wing_span       = flight_opts['wing_span']
+        ei_h2o          = flight_opts['ei_h2o']
 
         # Fuel rate is kg/s
         fuel_water = ei_h2o * fuel_rate / flight_velocity
@@ -196,13 +247,14 @@ class simulator_obj:
 
         # Use Lottermoser and Unterstrasser (2025) to determine the contrail dimensions and 
         # vortex sinking crystal losses
+        met_type = simulator_config['met']['met_type']
         if met_type == 'layer':
             local_rhi = met_opts['layer_rhi']
             local_temperature = met_opts['reference_temperature']
         elif met_type == 'arbitrary':
             local_rhi = np.interp(p_flight,met_opts['p_met'],met_opts['rhi_met']) # RHi at emission point
             local_temperature = np.interp(p_flight,met_opts['p_met'],met_opts['T_met']) # Temperature at emission point
-        brunt_vaisala = met_opts['brunt_vaisala'] if 'brunt_vaisala' in met_opts else 0.0115
+        brunt_vaisala = simulator_config['met']['brunt_vaisala'] if 'brunt_vaisala' in simulator_config['met'] else 0.0115
         f_survival, contrail_height, contrail_width = contrail_init(wingspan=wing_span, fuel_kg_s=fuel_rate,
                                                                     flight_speed=flight_velocity, temperature=local_temperature,
                                                                     rh_ice=local_rhi*100.0, EI_ice_eff=activated_soot_ei,
@@ -218,12 +270,12 @@ class simulator_obj:
         r_init_modified = np.cbrt(3.0*m_init/(4.0*np.pi*997.0))
 
         aerosol_opts = {'r_init': r_init_modified, 'plume_width': contrail_width,
-                        'plume_depth': contrail_height, 'n_crystals': n_crystals} | config['aerosol']
-        grid_opts = {'dx': config['grid']['dx'], 'dy': config['grid']['dy'],
+                        'plume_depth': contrail_height, 'n_crystals': n_crystals} | simulator_config['aerosol']
+        grid_opts = {'dx': simulator_config['grid']['dx'], 'dy': simulator_config['grid']['dy'],
                      'x_range': x_range, 'y_range': y_range}
         
         instance = cls(grid_opts=grid_opts,aerosol_opts=aerosol_opts,met_type=met_type,
-                       met_opts=met_opts | {'p_flight': p_flight}, **config['simulator'])
+                       met_opts=met_opts | {'p_flight': p_flight}, **simulator_config['simulator'])
         return instance
     
     def __repr__(self):

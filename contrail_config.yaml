@@ -1,0 +1,17 @@
+met:
+  met_type: layer
+  brunt_vaisala: 0.0115
+  arguments:
+    layer_depth: 1013.0
+    layer_rhi: 1.20
+    subsat_rhi: 0.70
+    lapse_rate: -8.14
+    reference_temperature: 205.0
+    shear: 0.004
+flight:
+  soot_ei: 1.0e12
+  p_flight: 238.5
+  flight_velocity: 237.0
+  fuel_rate: 1.37
+  wing_span: 63.0
+  ei_h2o: 1.25

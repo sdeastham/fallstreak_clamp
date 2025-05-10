@@ -1,0 +1,30 @@
+simulator:
+  rng_seed: 810514
+  share_initial_water: true
+  init_lognormal: true
+  dt_default: 300
+  nx_max: 920
+  gridded_vars: []
+  segment_length: 1000.0
+  store_point_timeseries: false
+  force_garbage_collection: false
+  check_rhi: false
+grid:
+  dx: 106.0
+  dy: 6.0
+aerosol:
+  allow_settling: true
+  allow_negative_values: false
+  yx_scaling: 5.0
+  ode_atol: 0.0007774336862582213
+  ode_rtol: 0.000806755277722614
+  ode_max_step:
+  ode_modifiers: []
+  ode_solver: RK45
+  assignment_approach: 2
+  habit: droxtal
+  velocity_calculation: 0
+  n_clusters: 851
+  mesh_init: false
+  y_boundary: -.inf
+

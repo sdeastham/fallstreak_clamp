@@ -127,9 +127,12 @@ class history_data_obj:
         loaded_history.i_store = n_valid
         return loaded_history
     
-    def quickplot(self):
+    def quickplot(self,ax_arr=None):
         import matplotlib.pyplot as plt
-        f, ax_arr = plt.subplots(2,2,figsize=(15,8))
+        if ax_arr is None:
+            f, ax_arr = plt.subplots(2,2,figsize=(15,8))
+        else:
+            f = ax_arr.ravel()[0].figure
         plot_vars = ['n_total','mass','area','segment_length']
         t = self.t/3600.0
         for i_var, var in enumerate(plot_vars):
