@@ -55,7 +55,8 @@ class simulator_obj:
     def __init__(self,grid_opts,met_opts,aerosol_opts,rng_seed=None,dt_default: float=60.0,
                  share_initial_water=True,init_lognormal: bool=True,lognorm_standard_deviation: float=1.5,
                  store_point_timeseries: bool=False, met_type: str='layer', nx_max: int=300,
-                 gridded_vars = ['iwc','rhi'],track_boundary_rhi=False,segment_length=1000.0):
+                 gridded_vars = ['iwc','rhi'],check_rhi=False,segment_length=1000.0,
+                 force_garbage_collection: bool=False):
         if met_type == 'layer':
             from clamp.met import met_obj
         elif met_type == 'arbitrary':
@@ -66,11 +67,11 @@ class simulator_obj:
         # Need this to establish the aerosol population
         if isinstance(rng_seed,int) or rng_seed is None:
             self.rng = np.random.default_rng(rng_seed)
-            self.seed = rng_seed 
+            self.rng_seed = rng_seed 
         elif isinstance(rng_seed,np.random.Generator):
             # Undocumented - can pass an rng directly to the simulator
             self.rng = rng_seed
-            self.seed = None
+            self.rng_seed = None
         else:
             raise ValueError('Invalid RNG seed provided.')
         
@@ -105,7 +106,7 @@ class simulator_obj:
         self.gridded_vars = gridded_vars
         
         # Do we expand the domain to follow RHi loss? This can slow down the code substantially
-        self.check_rhi = track_boundary_rhi
+        self.check_rhi = check_rhi
         
         # Do we use an adaptive grid?
         self.adaptive_grid = nx_max > 0
@@ -119,7 +120,7 @@ class simulator_obj:
         self.store_point_timeseries = store_point_timeseries
 
         # Uncodumented option: if set to true, garbage collection is forced at the start of each time step
-        self.force_garbage_collection = False
+        self.force_garbage_collection = force_garbage_collection
     
     @property
     def name(self):
@@ -130,7 +131,7 @@ class simulator_obj:
         '''Returns configuration data necessary to rebuild the object.
         '''
         sim_data = {}
-        for var in ['seed','share_initial_water','init_lognormal','dt_default','nx_max','gridded_vars',
+        for var in ['rng_seed','share_initial_water','init_lognormal','dt_default','nx_max','gridded_vars',
                     'segment_length','store_point_timeseries','force_garbage_collection','check_rhi']:
             sim_data[var] = getattr(self,var)
         return sim_data
@@ -166,15 +167,68 @@ class simulator_obj:
 
         convert_floats(config_data)
 
-        print(config_data)
         with open(savename,'w+') as f:
             yaml.dump(config_data,f)
         
-#        config_data = {'dx': self.grid.dx,
-#                       'dy': self.grid.dy,
-#                       'x0': self.grid.x_edge[0],
-#                       'y0': self.grid.y_edge[0],}
+    @classmethod
+    def load_config(cls, filename: str,
+                    # Met specification
+                    met_type: str, met_opts: dict,
+                    # Flight specification
+                    p_flight: float, flight_velocity: float=237.0, fuel_rate: float=5.78*1.0e-3*237.0,
+                    soot_ei: float=1.0e12, wing_span: float=63.0, ei_h2o: float=1.25,
+                    # Other options
+                    r_init: float = 1.0e-9, activation_fraction: float=1.0,
+                    x_range=[-1500.0,1500.0], y_range=[-1500.0,200.0],
+                    **kwargs):
+        '''Initalize a simulation using a stored simulator configuration
+        '''
+        if not filename.endswith('.yaml'):
+            savename = filename + '.yaml'
+
+        yaml = ruamel.yaml.YAML()
+        with open(savename,'r') as f:
+            config = yaml.load(f)
+
+        # Fuel rate is kg/s
+        fuel_water = ei_h2o * fuel_rate / flight_velocity
+        activated_soot_ei = soot_ei*activation_fraction
+
+        # Use Lottermoser and Unterstrasser (2025) to determine the contrail dimensions and 
+        # vortex sinking crystal losses
+        if met_type == 'layer':
+            local_rhi = met_opts['layer_rhi']
+            local_temperature = met_opts['reference_temperature']
+        elif met_type == 'arbitrary':
+            local_rhi = np.interp(p_flight,met_opts['p_met'],met_opts['rhi_met']) # RHi at emission point
+            local_temperature = np.interp(p_flight,met_opts['p_met'],met_opts['T_met']) # Temperature at emission point
+        brunt_vaisala = met_opts['brunt_vaisala'] if 'brunt_vaisala' in met_opts else 0.0115
+        f_survival, contrail_height, contrail_width = contrail_init(wingspan=wing_span, fuel_kg_s=fuel_rate,
+                                                                    flight_speed=flight_velocity, temperature=local_temperature,
+                                                                    rh_ice=local_rhi*100.0, EI_ice_eff=activated_soot_ei,
+                                                                    brunt_vaisala=brunt_vaisala)
+        
+        n_crystals = activated_soot_ei * f_survival * fuel_rate / flight_velocity # crystals/m
+        if n_crystals <= 0.0:
+            # Contrail did not survive vortex sinking
+            return None
+
+        # Add fuel water and recompute r_init
+        m_init = ((4.0/3.0) * np.pi * 997.0 * r_init * r_init * r_init) + (fuel_water/n_crystals)
+        r_init_modified = np.cbrt(3.0*m_init/(4.0*np.pi*997.0))
+
+        aerosol_opts = {'r_init': r_init_modified, 'plume_width': contrail_width,
+                        'plume_depth': contrail_height, 'n_crystals': n_crystals} | config['aerosol']
+        grid_opts = {'dx': config['grid']['dx'], 'dy': config['grid']['dy'],
+                     'x_range': x_range, 'y_range': y_range}
+        
+        instance = cls(grid_opts=grid_opts,aerosol_opts=aerosol_opts,met_type=met_type,
+                       met_opts=met_opts | {'p_flight': p_flight}, **config['simulator'])
+        return instance
     
+    def __repr__(self):
+        return str(self.config)
+
     def advance(self,dt=None,subcycle=True,extension_factor=5.0):
         if self.force_garbage_collection:
             # Warning - incurs overhead! Useful however if on a system where
@@ -526,6 +580,7 @@ def setup_case_layer(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,nx_max=300,layer_d
                      **kwargs):
     x_range = [-1500,1500]
     y_range = [min(-1.2 * layer_depth,-1*(500+layer_depth)),200]
+    #y_range = [-1500.0,200.0]
     ei_h2o = 1.25 # kg H2O/kg water
     # Fuel rate is kg/s
     fuel_water = ei_h2o * fuel_rate / flight_velocity
@@ -556,11 +611,11 @@ def setup_case_layer(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,nx_max=300,layer_d
         assert lapse_rate <= 0, f'Positive lapse rate ({lapse_rate} K/km)'
         assert np.abs(lapse_rate) < 50, f'Lapse rate too large ({lapse_rate} K/km)'
     grid_opts = dict(x_range=x_range, dx=dx, y_range=y_range, dy=dy)
-    met_opts = dict(p_ref=p_flight,T_ref=reference_temperature,lapse=lapse_rate,
+    met_opts = dict(p_flight=p_flight,reference_temperature=reference_temperature,lapse_rate=lapse_rate,
                   layer_depth=layer_depth,layer_rhi=layer_rhi,subsat_rhi=subsat_rhi,
                   shear=shear, updraft_cm_s=updraft_cm_s)
     aerosol_opts = dict(n_crystals=n_crystals,plume_width=contrail_width,plume_depth=contrail_height,
-                        n_clusters=n_clusters,r_init=r_init_modified,y_boundary=y_range[0]) | aerosol_extra_opts
+                        n_clusters=n_clusters,r_init=r_init_modified,y_boundary=-np.inf) | aerosol_extra_opts
     return simulator_obj(grid_opts,met_opts,aerosol_opts,rng_seed=rng_seed,dt_default=time_step,
                          share_initial_water=share_initial_water,init_lognormal=init_lognormal,
                          lognorm_standard_deviation=lognorm_standard_deviation,nx_max=nx_max,
@@ -614,7 +669,7 @@ def setup_case_arbitrary(  p_flight=200.0,dx=100,dy=10,nx_max=300,rng_seed=None,
     met_opts = dict(p_emit=p_flight,p_met=p_met,T_met=T_met,rhi_met=rhi_met,
                     shear_met=shear_met,updraft_cm_s=updraft_cm_s)
     aerosol_opts = dict(n_crystals=n_crystals,plume_width=contrail_width,plume_depth=contrail_height,
-                        n_clusters=n_clusters,r_init=r_init_modified,y_boundary=y_range[0]) | aerosol_extra_opts
+                        n_clusters=n_clusters,r_init=r_init_modified,y_boundary=-np.inf) | aerosol_extra_opts
     return simulator_obj(grid_opts,met_opts,aerosol_opts,rng_seed=rng_seed,dt_default=time_step,
                          share_initial_water=share_initial_water,init_lognormal=init_lognormal,
                          lognorm_standard_deviation=lognorm_standard_deviation,nx_max=nx_max,

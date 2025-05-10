@@ -132,7 +132,7 @@ class aerosol:
         config = {}
         for key in ['allow_settling','allow_negative_values','yx_scaling','ode_atol','ode_rtol',
                     'ode_max_step','ode_modifiers','ode_solver','assignment_approach','habit',
-                    'velocity_calculation','n_clusters','mesh_init','plume_width','plume_depth']:
+                    'velocity_calculation','n_clusters','mesh_init','y_boundary']:
             config[key] = getattr(self,key)
         return config
     

@@ -8,14 +8,14 @@ from datetime import datetime, timedelta
 
 class met_obj:
     # MET ASSUMPTION: Constant lapse rate, constant shear, RHi profile...
-    def __init__(self,grid: grid_obj,T_ref,lapse,layer_depth,layer_rhi,subsat_rhi,p_ref,shear,updraft_cm_s=0.0,t_init: datetime=None,horizontal_eddy_diffusivity: float=10.0):
+    def __init__(self,grid: grid_obj,reference_temperature,lapse_rate,layer_depth,layer_rhi,subsat_rhi,p_flight,shear,updraft_cm_s=0.0,t_init: datetime=None,horizontal_eddy_diffusivity: float=10.0):
         # Fixed layer assumption
-        self.T_ref = T_ref # K
-        self.p_ref = p_ref # hPa
+        self.T_ref = reference_temperature # K
+        self.p_ref = p_flight # hPa
         self.grid = grid
         
         # Initialise all met data
-        self.set_profiles(lapse,layer_depth,layer_rhi,subsat_rhi,p_ref,shear,updraft_cm_s,first_call=True)
+        self.set_profiles(lapse_rate,layer_depth,layer_rhi,subsat_rhi,p_flight,shear,updraft_cm_s,first_call=True)
         self.eddy_diffusivity = horizontal_eddy_diffusivity # m/s2, horizontal only
         
         # Don't care about the time

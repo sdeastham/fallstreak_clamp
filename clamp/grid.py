@@ -60,8 +60,6 @@ class grid_obj:
         '''Returns configuration data necessary to rebuild the object.
         '''
         return {'dx': self.dx,
-                'dy': self.dy,
-                'x0': self.x_edge[0],
-                'y0': self.y_edge[0],}
+                'dy': self.dy,}
             
         
