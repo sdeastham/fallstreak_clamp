@@ -93,11 +93,11 @@ def sample_cases(param_set,n_cases,rng):
         case_data.append(new_case)
     return case_data
 
-def isolated_sim(clamp_opts,verbose,dt_store,n_hours,q=None):
+def isolated_sim(clamp_opts,verbose,dt_store,n_hours,metric='area'):
     sim = simulator.setup_case_layer(**clamp_opts)
     if sim is None:
         t_run = 0.0
-        integrated_mass = 1.0e-10 # Prevent div-by-zero error later
+        result = 1.0e-10 # Prevent div-by-zero error later
         history_data = {'t': np.asarray([0.0]), 'mass': np.asarray([0.0])}
     else:
         t_start = time()
@@ -108,11 +108,16 @@ def isolated_sim(clamp_opts,verbose,dt_store,n_hours,q=None):
         sim.run_case(n_seconds=n_hours*3600,verbose=verbose,dt_store=dt_store,max_runtime=n_hours*300.0)
         t_stop = time()
         t_run = t_stop - t_start
-        integrated_mass = np.nansum(sim.history.mass) * dt_store / 3600.0 # kg-hours
+        if metric == 'mass':
+            result = np.nansum(sim.history.mass) * dt_store / 3600.0 # kg-hours
+        elif metric == 'area':
+            result = np.nansum(sim.history.area) * dt_store / 3600.0 # m2-hours
+        elif metric == 'n':
+            result = np.nansum(sim.history.n_total) * dt_store / 3600.0 # number-hours
         history_data = {'t': sim.history.t.copy(), 'mass': sim.history.mass.copy()}
-    return t_run,integrated_mass,history_data
+    return t_run,result,history_data
 
-def trial(sim_opts,case_data,verbose=False,n_hours=24):
+def trial(sim_opts,case_data,verbose=False,n_hours=24,metric='area'):
     # Try out one set of parameters
     dt_store = sim_opts['time_step']
     result_vec = np.zeros(len(case_data)) + np.nan
@@ -124,8 +129,8 @@ def trial(sim_opts,case_data,verbose=False,n_hours=24):
             clamp_opts[var] = val
         #if verbose:
         #    print(f' --> Test {i_case+1:5d} of {len(case_data):5d}')
-        t_run, integrated_mass, extended_data = isolated_sim(clamp_opts,verbose,dt_store,1 if test_run else n_hours)
-        result_vec[i_case] = integrated_mass
+        t_run, single_result, extended_data = isolated_sim(clamp_opts,verbose,dt_store,1 if test_run else n_hours,metric=metric)
+        result_vec[i_case] = single_result
         timing_vec[i_case] = t_run
         data_vec.append(extended_data)
     return result_vec, timing_vec, data_vec
@@ -179,9 +184,9 @@ def fitness_r2(case_results, case_timing, case_data, ref_results, ref_timing, re
     # The higher the combined score, the better
     return result_score + timing_score, (timing_score,result_score)
 
-def choose_fitness_function(fitness = None, data=None):
+def choose_fitness_function(fitness = None, data=None, output_dir=None):
     if data is None:
-        data = np.load(f_stored,allow_pickle=True)
+        data = np.load(os.path.join(output_dir,f_stored),allow_pickle=True)
     ref_results = data['results']
     ref_timing = data['timing']
     ref_data = data['data']
@@ -202,12 +207,26 @@ def generate_cases(n_cases,n_configs,rng):
     aerosol_configs = sample_cases(aerosol_optim_params,n_configs,rng)
     return sim_cases, option_configs, aerosol_configs
 
+def check_metric(metric):
+    if metric == 'mass':
+        summary_units = 'kg-hours'
+    elif metric == 'area':
+        summary_units = 'm2-hours'
+    elif metric == 'n':
+        summary_units = 'crystal-hours'
+    else:
+        raise ValueError(f'Summary metric {mmetric} not recognized')
+    return summary_units
+
 # Optimization
-def run_reference(sim_cases,seed,force_recalculate=False):
+def run_reference(sim_cases,seed,force_recalculate=False,metric='area',output_dir=None):
+    if not os.path.isdir(output_dir):
+        os.mkdir(output_dir)
+    summary_units = check_metric(metric)
     n_cases = len(sim_cases)
-    recalculate = force_recalculate or not os.path.isfile(f_stored)
+    recalculate = force_recalculate or not os.path.isfile(os.path.join(output_dir,f_stored))
     if not recalculate:
-        data = np.load(f_stored,allow_pickle=True)
+        data = np.load(os.path.join(output_dir,f_stored),allow_pickle=True)
         ref_results = data['results']
         ref_timing = data['timing']
         ref_data = data['data']
@@ -216,21 +235,25 @@ def run_reference(sim_cases,seed,force_recalculate=False):
     # This can run either because data wasn't stored or it had the wrong setup
     if recalculate:
         print('Regenerating reference data')
-        ref_results, ref_timing, ref_data = trial(default_opts,sim_cases,verbose=True)
-        np.savez(f_stored,results=ref_results,timing=ref_timing,seed=seed,data=ref_data)
+        ref_results, ref_timing, ref_data = trial(default_opts,sim_cases,verbose=True,metric=metric)
+        np.savez(os.path.join(output_dir,f_stored),results=ref_results,timing=ref_timing,seed=seed,data=ref_data)
 
     print(f'Reference time to run all {n_cases:d} tests: {np.sum(ref_timing):.1f} seconds')
-    print(f'Reference integrated ice mass: {np.sum(ref_results):.5f} kg-hours')
+    print(f'Reference {metric:s}: {np.sum(ref_results):.5f} {summary_units:s}')
 
     return ref_results, ref_timing, ref_data
 
-def test_generation(sim_cases,option_configs,aerosol_configs,fitness=None,data=None,best_config=None,best_score=0,generation_id="G0"):
+def test_generation(sim_cases,option_configs,aerosol_configs,fitness=None,data=None,best_config=None,best_score=0,generation_id="G0",metric='area',output_dir=None):
+    if not os.path.isdir(output_dir):
+        os.mkdir(output_dir)
     # For simplicity
     #fitness = lambda r, t, d :  fitness_simple(r,t,d,ref_results,ref_timing,ref_data)
     #fitness = lambda r, t, d :  fitness_r2(r,t,d,ref_results,ref_timing,ref_data)
-    fitness = choose_fitness_function(fitness,data)
+    fitness = choose_fitness_function(fitness,data,output_dir)
     n_configs = len(option_configs)
     n_cases = len(sim_cases)
+
+    summary_units = check_metric(metric)
 
     scores = []
     with tqdm(total=n_configs,disable=verbose) as pbar:
@@ -239,9 +262,9 @@ def test_generation(sim_cases,option_configs,aerosol_configs,fitness=None,data=N
                 print(f'Configuration {i_config+1:5d} of {n_configs:5d}')
             f_output_i = generation_id + f_output.format(i_config)
             # Was the test already run?
-            data_available = os.path.isfile(f_output_i)
+            data_available = os.path.isfile(os.path.join(output_dir,f_output_i))
             if data_available:
-                saved_data = np.load(f_output_i,allow_pickle=True)
+                saved_data = np.load(os.path.join(output_dir,f_output_i),allow_pickle=True)
                 data_test = saved_data['data']
                 results = saved_data['results']
                 timing = saved_data['timing']
@@ -258,7 +281,7 @@ def test_generation(sim_cases,option_configs,aerosol_configs,fitness=None,data=N
             # trial and save the results
             if not data_available:
                 try:
-                    results,timing,data_test = trial(clamp_opts,sim_cases,verbose=verbose)
+                    results,timing,data_test = trial(clamp_opts,sim_cases,verbose=verbose,metric=metric)
                 except KeyboardInterrupt:
                     # Let these go through!
                     raise
@@ -267,19 +290,19 @@ def test_generation(sim_cases,option_configs,aerosol_configs,fitness=None,data=N
                     timing = np.zeros(n_cases) + np.inf
                     data_test = []
                 # Save every test to allow different fitness scores to be tried out later
-                np.savez(f_output_i,results=results,timing=timing,seed=seed,data=data_test)
+                np.savez(os.path.join(output_dir,f_output_i),results=results,timing=timing,seed=seed,data=data_test)
 
             score, scores_sep = fitness(results,timing,data_test)
-            int_ice_mass = np.sum(results)
+            summary_quantity = np.sum(results)
             score_breakdown = ', '.join(['{:7.1%}'.format(x/100.0) for x in scores_sep])
-            pbar.write(f'Configuration {i_config:5d} test complete. Score: {score:5.1f} [{np.sum(timing):7.1f} s, {int_ice_mass:8.1f} kg-hours; breakdown: {score_breakdown:s}]')
+            pbar.write(f'Configuration {i_config:5d} test complete. Score: {score:5.1f} [{np.sum(timing):7.1f} s, {summary_quantity:8.1f} {summary_units:s}; breakdown: {score_breakdown:s}]')
             if score > best_score:
                 best_score = score
                 best_config = copy.deepcopy(clamp_opts)
                 pbar.write(f' --> New best configuration found!')
-                with open('best_config.pkl','wb+') as f:
+                with open(os.path.join(output_dir,'best_config.pkl'),'wb+') as f:
                     pickle.dump(best_config,f)
-                np.savez(f_compare,results=results,timing=timing,seed=seed,data=data_test)
+                np.savez(os.path.join(output_dir,f_compare),results=results,timing=timing,seed=seed,data=data_test)
             scores.append(score)
             gc.collect()
             pbar.update(1)
@@ -342,15 +365,18 @@ if __name__ == '__main__':
     from sys import argv
     settings = default_settings()
     if len(argv) > 1:
-        settings['n_cases'] = argv[1]
+        output_dir = argv[1]
+    else:
+        output_dir = 'calibration'
     seed = settings['seed']
     rng = np.random.default_rng(seed)
     n_per_generation = settings['n_configs']
     sim_cases, option_configs, aerosol_configs = generate_cases(settings['n_cases'],n_per_generation,rng)
-    ref_results, ref_timing, ref_data = run_reference(sim_cases,seed,settings['force_recalculate'])
+    ref_results, ref_timing, ref_data = run_reference(sim_cases,seed,settings['force_recalculate'],output_dir=output_dir)
     data = dict(results=ref_results,timing=ref_timing,data=ref_data)
     
     # Starting from an initial random choice, breed new candidates
+    metric='area'
     best_config = None
     best_score = 0
     G_option_configs = copy.deepcopy(option_configs)
@@ -367,8 +393,8 @@ if __name__ == '__main__':
         else:
             # First generation - no identifier
             generation_id=''
-        best_config, best_score, scores = test_generation(sim_cases,G_option_configs,G_aerosol_configs,fitness=None,data=data,best_config=best_config,best_score=best_score,generation_id=generation_id)
-        np.savez(f'G{i_generation:05d}_configs.npz',sim_cases=sim_cases,option_configs=G_option_configs,aerosol_configs=G_aerosol_configs,scores=scores)
+        best_config, best_score, scores = test_generation(sim_cases,G_option_configs,G_aerosol_configs,fitness=None,data=data,best_config=best_config,best_score=best_score,generation_id=generation_id,metric=metric,output_dir=output_dir)
+        np.savez(os.path.join(output_dir,f'G{i_generation:05d}_configs.npz'),sim_cases=sim_cases,option_configs=G_option_configs,aerosol_configs=G_aerosol_configs,scores=scores)
         i_generation += 1
     print(f'Optimization halted after {i_generation:d} generations. Best score was {best_score:.1f} with configuration as follows:')
     for key, val in best_config.items():
@@ -377,12 +403,12 @@ if __name__ == '__main__':
             continue
         print(f' --> {key:20s}: {val}')
 
-def score_all_stored(n_configs = 10000, fitness = None):
+def score_all_stored(n_configs = 10000, fitness = None, output_dir = None):
     
     if fitness is None or type(fitness) == str:
         # Load reference data
-        data = np.load(f_stored,allow_pickle=True)
-        fitness = choose_fitness_function(fitness,data)
+        data = np.load(os.path.join(output_dir,f_stored),allow_pickle=True)
+        fitness = choose_fitness_function(fitness,data,output_dir)
 
     # Scan over all possible configurations (up to 1e4 by default)
     # Only return 1:N where N is the last valid one 
@@ -393,12 +419,12 @@ def score_all_stored(n_configs = 10000, fitness = None):
     for i_config in range(n_configs):
         f_output_i = f_output.format(i_config)
         # Was the test already run?
-        data_available = os.path.isfile(f_output_i)
+        data_available = os.path.isfile(os.path.join(output_dir,f_output_i))
         if not data_available:
             score = np.nan
             scores_sep = (np.nan,np.nan)
         else:
-            saved_data = np.load(f_output_i,allow_pickle=True)
+            saved_data = np.load(os.path.join(output_dir,f_output_i),allow_pickle=True)
             data_test = saved_data['data']
             results = saved_data['results']
             timing = saved_data['timing']
