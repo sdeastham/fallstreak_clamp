@@ -125,6 +125,16 @@ class simulator_obj:
     def name(self):
         return 'simulator'
     
+    @property
+    def config(self):
+        '''Returns configuration data necessary to rebuild the object.
+        '''
+        sim_data = {}
+        for var in ['seed','share_initial_water','init_lognormal','dt_default','nx_max','gridded_vars',
+                    'segment_length','store_point_timeseries','force_garbage_collection','check_rhi']:
+            sim_data[var] = getattr(self,var)
+        return sim_data
+
     def store_config(self,filename,append=True):
         '''Stores the configuration data of the simulator in a file (created if not found). Arguments:
         filename -- location to store the file (string). A .yaml extension is applied if not given.
@@ -135,16 +145,28 @@ class simulator_obj:
         
         yaml = ruamel.yaml.YAML()
         if os.path.isfile(savename):
+            if not append:
+                raise FileExistsError(f'File {savename} already exists.')
             yaml.load(savename)
         
         yaml.default_flow_style = False
-        sim_data = {}
-        for var in ['seed','share_initial_water','init_lognormal','dt_default','nx_max','gridded_vars',
-                    'segment_length','store_point_timeseries','force_garbage_collection','check_rhi']:
-            sim_data[var] = getattr(self,var)
         
-        config_data['grid'] = self.grid.config
+        config_data = {}
+        for component in [self,self.met.grid,self.aerosol,self.met,self.history]:
+            if component is None:
+                continue
+            config_data[component.name] = component.config
         
+        def convert_floats(d):
+            for k, v in d.items():
+                if isinstance(v,dict):
+                    convert_floats(v)
+                elif isinstance(v,np.float64):
+                    d[k] = float(v)
+
+        convert_floats(config_data)
+
+        print(config_data)
         with open(savename,'w+') as f:
             yaml.dump(config_data,f)
         
