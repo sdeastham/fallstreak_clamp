@@ -6,6 +6,7 @@ import os
 import pickle
 import gc
 from time import time
+import ruamel.yaml
 
 f_stored = 'stored_reference.npz'
 f_compare = 'stored_standard.npz'
@@ -13,7 +14,7 @@ f_output = 'stored_test_{:06d}.npz'
 
 # Test run reduces simulation time to one hour
 # and prints the options being tested each time
-test_run = False
+test_run = True
 # By default force garbage collection
 force_garbage_collection = True
 # Leave as False and 0 unless testing a very specific configuration
@@ -21,14 +22,57 @@ verbose = False
 start_config=0
 
 master_seed = 105161
-potential_lapse=2.5
-default_opts = dict(p_flight=238.5,shear=4.0e-3,dx=100,dy=10,layer_depth=1000,rng_seed=master_seed,
-                    n_crystal_clusters=int(1e3),r_init=1.0e-9,
-                    time_step=300.0, reference_temperature=205.0,
-                    layer_rhi=1.1, subsat_rhi=0.4,
-                    soot_ei=1e15, lapse_rate=-9.81+potential_lapse*0.665,
-                    flight_velocity=237.0,fuel_rate=5.78*1.0e-3*237.0,
-                    store_point_timeseries=False,gridded_vars=[])
+
+# Load the base configuration?
+#yaml = ruamel.yaml.YAML()
+#contrail_config_file = 'contrail_config.yaml'
+#with open(contrail_config_file,'r') as f:
+#    contrail_options = yaml.load(f)
+
+# Set up the options which never change
+simulator_options = {   'rng_seed': master_seed,
+                        'share_initial_water': True,
+                        'init_lognormal': True,
+                        'gridded_vars': [],
+                        'segment_length': 1000.0,
+                        'store_point_timeseries': False,
+                        'force_garbage_collection': True,
+                        'check_rhi': False}
+grid_options = {}
+aerosol_options = { 'allow_settling': True,
+                    'allow_negative_values': False,
+                    'yx_scaling': 5.0,
+                    'ode_max_step': None,
+                    'ode_modifiers': [],
+                    'assignment_approach': 2,
+                    'habit': 'droxtal',
+                    'velocity_calculation': 0,
+                    'mesh_init': False,
+                    'y_boundary': -np.inf}
+met_options = {'met_type': 'layer',
+               'brunt_vaisala': 0.0115,
+               'arguments': {   'lapse_rate': -8.14,
+                             }}
+flight_options = {'p_flight': 238.5,
+                  'flight_velocity': 250.0,
+                  'fuel_rate': 3.0,
+                  'wing_span': 60.9,
+                  'ei_h2o': 1.25}
+
+#print(contrail_options)
+#flight_options = copy.deepcopy(contrail_options['flight'])
+
+def add_sample(targ_dict,key,val,sublist):
+    if sublist == 'met_arguments':
+        if 'met' not in targ_dict.keys():
+            targ_dict['met'] = {'arguments': {}}
+        elif 'arguments' not in targ_dict['met'].keys():
+            targ_dict['met']['arguments'] = {}
+        targ_dict['met']['arguments'][key] = val
+    else:
+        if sublist not in targ_dict.keys():
+            targ_dict[sublist] = {}
+        targ_dict[sublist][key] = val
 
 # For each parameter, define:
 # * Reference value
@@ -37,74 +81,149 @@ default_opts = dict(p_flight=238.5,shear=4.0e-3,dx=100,dy=10,layer_depth=1000,rn
 # * Quantity to round to
 # * Datatype
 # option_params: options set as inputs to setup_case_layer
-option_optim_params = {'dx': [20,20,1000,1,int],
-                       'dy': [5,5,50,1,int],
-                       'time_step': [60,60,600,60,int],
-                       'n_crystal_clusters': [2e3,1e2,2e3,1,int],
-                       'nx_max': [1000,100,1000,10,int]}
+option_optim_params = {'dx': {'type': 'uniform',
+                              'sublist': 'grid',
+                              'range': [20,1000],
+                              'step': 10,
+                              'reference': 20,
+                              'dtype': int},
+                       'dy': {'type': 'uniform',
+                              'sublist': 'grid',
+                              'range': [5,50],
+                              'step': 5,
+                              'reference': 5,
+                              'dtype': int},
+                       'dt_default': {'type': 'bootstrap',
+                                     'sublist': 'simulator',
+                                     'values': [60,120,300,600,1200],
+                                     'reference': 60,
+                                     'dtype': int},
+                       'n_clusters': {'type': 'uniform',
+                                              'sublist': 'aerosol',
+                                              'range': [1e2,2e3],
+                                              'step': 50,
+                                              'reference': 2e3,
+                                              'dtype': int},
+                       'nx_max': {'type': 'uniform',
+                                  'sublist': 'simulator',
+                                  'range': [100,1000],
+                                  'reference': 1000,
+                                  'step': 50,
+                                  'dtype': int}
+                                  }
 
 # Defaults for atol and rtol from scipy documentation (accessed 2025-05-03)
 # https://docs.scipy.org/doc/scipy/reference/generated/scipy.integrate.solve_ivp.html
-aerosol_optim_params = {'ode_solver': ['RK45',['RK23','RK45']],
-                        'ode_atol': [1.0e-6,0,1.0e-3,None,float],
-                        'ode_rtol': [1.0e-3,1.0e-6,1.0e-3,None,float]}
+aerosol_optim_params = {'ode_solver': {'type': 'bootstrap',
+                                       'sublist': 'aerosol',
+                                       'values': ['RK23','RK45'],
+                                       'reference': 'RK45',
+                                       'dtype': str},
+                        'ode_atol': {'type': 'uniform',
+                                     'sublist': 'aerosol',
+                                     'range': [0.0,1.0e-3],
+                                     'step': None,
+                                     'reference': 1.0e-6,
+                                     'dtype': float},
+                        'ode_rtol': {'type': 'uniform',
+                                     'sublist': 'aerosol',
+                                     'range': [0.0,1.0e-3],
+                                     'step': None,
+                                     'reference': 1.0e-3,
+                                     'dtype': float}}
 
 # These are simulation parameters which should be varied to verify that performance is consistent
-option_sim_params = {'layer_depth': [1000,500,1500,None,float],
-                     'layer_rhi': [1.1,1.05,1.4,None,float],
-                     'subsat_rhi': [0.4,0.4,0.8,None,float],
-                     'soot_ei': [1e13,1e12,1e15,None,float],
-                     'reference_temperature': [205.0,200.0,225.0,None,float],
-                     'shear': [4.0e-3,0.5e-3,8.0e-3,None,float]}
+# Reference values here are not used
+option_sim_params = {'layer_depth': {'type': 'uniform',
+                                     'sublist': 'met_arguments',
+                                     'range': [500.0,1500.0],
+                                     'step': None,
+                                     'reference': 1000.0,
+                                     'dtype': float},
+                     'layer_rhi': {  'type': 'uniform',
+                                     'sublist': 'met_arguments',
+                                     'range': [1.05,1.4],
+                                     'step': None,
+                                     'reference': 1.1,
+                                     'dtype': float},
+                     'subsat_rhi': { 'type': 'uniform',
+                                     'sublist': 'met_arguments',
+                                     'range': [0.4,0.8],
+                                     'step': None,
+                                     'reference': 0.4,
+                                     'dtype': float},
+                     'soot_ei':    { 'type': 'power10',
+                                     'sublist': 'flight',
+                                     'range': [12,15],
+                                     'step': None,
+                                     'reference': np.log10(2.8e14),
+                                     'dtype': float},
+                     'reference_temperature': {'type': 'uniform',
+                                     'sublist': 'met_arguments',
+                                     'range': [200.0,225.0],
+                                     'step': None,
+                                     'reference': 205.0,
+                                     'dtype': float},
+                     'shear':      { 'type': 'uniform',
+                                     'sublist': 'met_arguments',
+                                     'range': [0.5e-3,8.0e-3],
+                                     'step': None,
+                                     'reference': 4.0e-3,
+                                     'dtype': float},
+                     'updraft_cm_s': {'type': 'uniform',
+                                      'sublist': 'met_arguments',
+                                      'range': [-1.0,2.0],
+                                      'step': None,
+                                      'reference': 0.0,
+                                      'dtype': float},
+                     }
 
-for var, val_full in option_optim_params.items():
-    default_opts[var] = val_full[0]
-aero_extra = {}
-for var, val_full in aerosol_optim_params.items():
-    aero_extra[var] = val_full[0]
-default_opts['aerosol_extra_opts'] = aero_extra
+# Generate a configuration which has everything we do NOT intend to modify
+default_opts = {}
+for sublist_name, sublist in zip(['simulator','grid','aerosol','met','flight'],
+                                 [simulator_options,grid_options,aerosol_options,
+                                  met_options,flight_options]):
+    default_opts[sublist_name] = copy.deepcopy(sublist)
 
 # Functions
 def sample_cases(param_set,n_cases,rng):
     case_data = []
     for i_case in range(n_cases):
-        new_case = {}
+        new_case = copy.deepcopy(default_opts)
         for param, data_def in param_set.items():
-            if param == 'ode_solver':
+            if data_def['type'] == 'bootstrap':
                 # Special - this has to be chosen from a list
-                i_choice = rng.integers(0,len(data_def[1]),1)[0]
-                new_case[param] = data_def[1][i_choice]
-                continue
-            # Everything else has a continuous (or near-continuous) distribution
-            (standard, lower, upper, rounding, dtype) = data_def
-            # Allow for the exponent to be distributed uniformly instead
-            log_scaling = (param == 'soot_ei')
-            if log_scaling:
-                upper = np.log10(upper)
-                lower = np.log10(lower)
-            new_val = lower + rng.random(1)[0] * (upper - lower)
-            if log_scaling:
-                new_val = np.power(10.0,new_val)
-            # Round to the nearest value
-            if rounding is not None:
-                new_val = np.round(new_val/rounding) * rounding
-            new_case[param] = dtype(new_val)
+                i_choice = rng.integers(0,len(data_def['values']),1)[0]
+                new_val = data_def['values'][i_choice]
+            else:
+                # Everything else has a continuous (or near-continuous) distribution
+                lower, upper = data_def['range']
+                # Allow for the exponent to be distributed uniformly instead
+                new_val = lower + rng.random(1)[0] * (upper - lower)
+                if (data_def['type'] == 'power10'):
+                    new_val = np.power(10.0,new_val)
+                # Round to the nearest value
+                rounding = data_def['step']
+                if rounding is not None:
+                    new_val = np.round(new_val/rounding) * rounding
+            # Cast to target type and place in the dictionary
+            add_sample(new_case,param,data_def['dtype'](new_val),data_def['sublist'])
             #print(param,dtype(new_val))
         case_data.append(new_case)
     return case_data
 
 def isolated_sim(clamp_opts,verbose,dt_store,n_hours,metric='area'):
-    sim = simulator.setup_case_layer(**clamp_opts)
+    #sim = simulator.setup_case_layer(**clamp_opts)
+    sim = simulator.simulator_obj.init_from_config(clamp_opts)
     if sim is None:
         t_run = 0.0
         result = 1.0e-10 # Prevent div-by-zero error later
         history_data = {'t': np.asarray([0.0]), 'mass': np.asarray([0.0])}
     else:
         t_start = time()
-        # Force simulations to stop if they are longer than 5 minutes per hour on average
-        sim.force_garbage_collection = force_garbage_collection
         if test_run:
             print(clamp_opts)
+        # Force simulations to stop if they are longer than 5 minutes per hour on average
         sim.run_case(n_seconds=n_hours*3600,verbose=verbose,dt_store=dt_store,max_runtime=n_hours*300.0)
         t_stop = time()
         t_run = t_stop - t_start
@@ -119,14 +238,16 @@ def isolated_sim(clamp_opts,verbose,dt_store,n_hours,metric='area'):
 
 def trial(sim_opts,case_data,verbose=False,n_hours=24,metric='area'):
     # Try out one set of parameters
-    dt_store = sim_opts['time_step']
+    #print(sim_opts['simulator'])
+    dt_store = sim_opts['simulator']['dt_default']
     result_vec = np.zeros(len(case_data)) + np.nan
     timing_vec = np.zeros(len(case_data)) + np.nan
     data_vec = []
     for i_case, case in enumerate(case_data):
         clamp_opts = copy.deepcopy(sim_opts)
-        for var, val in case.items():
-            clamp_opts[var] = val
+        #for var, val in case.items():
+        #    clamp_opts[var] = val
+        simulator.merge(clamp_opts,case)
         #if verbose:
         #    print(f' --> Test {i_case+1:5d} of {len(case_data):5d}')
         t_run, single_result, extended_data = isolated_sim(clamp_opts,verbose,dt_store,1 if test_run else n_hours,metric=metric)
@@ -234,8 +355,12 @@ def run_reference(sim_cases,seed,force_recalculate=False,metric='area',output_di
 
     # This can run either because data wasn't stored or it had the wrong setup
     if recalculate:
-        print('Regenerating reference data')
-        ref_results, ref_timing, ref_data = trial(default_opts,sim_cases,verbose=True,metric=metric)
+        print('Regenerating reference data')        
+        reference_opts = copy.deepcopy(default_opts)
+        for param_set in [aerosol_optim_params,option_optim_params]:
+            for key, args in param_set.items():
+                add_sample(reference_opts,key,args['dtype'](args['reference']),args['sublist'])
+        ref_results, ref_timing, ref_data = trial(reference_opts,sim_cases,verbose=True,metric=metric)
         np.savez(os.path.join(output_dir,f_stored),results=ref_results,timing=ref_timing,seed=seed,data=ref_data)
 
     print(f'Reference time to run all {n_cases:d} tests: {np.sum(ref_timing):.1f} seconds')

@@ -50,12 +50,14 @@ except:
                 print('Simulation complete.')
 
 # Function description taken from https://stackoverflow.com/a/7205107/2092484
-def merge(a: dict, b: dict, path=[]):
+def merge(a: dict, b: dict, path=[], clobber=False):
     # Recursively merge dictionaries
     for key in b:
         if key in a:
             if isinstance(a[key], dict) and isinstance(b[key], dict):
-                merge(a[key], b[key], path + [str(key)])
+                merge(a[key], b[key], path + [str(key)], clobber)
+            elif clobber:
+                a[key] = b[key]
             elif a[key] != b[key]:
                 raise Exception('Conflict at ' + '.'.join(path + [str(key)]))
         else:
@@ -156,6 +158,8 @@ class simulator_obj:
         '''
         if not filename.endswith('.yaml'):
             savename = filename + '.yaml'
+        else:
+            savename = filename
         
         config_data = {}
         yaml = ruamel.yaml.YAML()
