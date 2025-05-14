@@ -14,7 +14,7 @@ f_output = 'stored_test_{:06d}.npz'
 
 # Test run reduces simulation time to one hour
 # and prints the options being tested each time
-test_run = True
+test_run = False
 # By default force garbage collection
 force_garbage_collection = True
 # Leave as False and 0 unless testing a very specific configuration
@@ -245,8 +245,6 @@ def trial(sim_opts,case_data,verbose=False,n_hours=24,metric='area'):
     data_vec = []
     for i_case, case in enumerate(case_data):
         clamp_opts = copy.deepcopy(sim_opts)
-        #for var, val in case.items():
-        #    clamp_opts[var] = val
         simulator.merge(clamp_opts,case)
         #if verbose:
         #    print(f' --> Test {i_case+1:5d} of {len(case_data):5d}')
@@ -368,14 +366,14 @@ def run_reference(sim_cases,seed,force_recalculate=False,metric='area',output_di
 
     return ref_results, ref_timing, ref_data
 
-def test_generation(sim_cases,option_configs,aerosol_configs,fitness=None,data=None,best_config=None,best_score=0,generation_id="G0",metric='area',output_dir=None):
+def test_generation(sim_cases,sim_configs,fitness=None,data=None,best_config=None,best_score=0,generation_id="G0",metric='area',output_dir=None):
     if not os.path.isdir(output_dir):
         os.mkdir(output_dir)
     # For simplicity
     #fitness = lambda r, t, d :  fitness_simple(r,t,d,ref_results,ref_timing,ref_data)
     #fitness = lambda r, t, d :  fitness_r2(r,t,d,ref_results,ref_timing,ref_data)
     fitness = choose_fitness_function(fitness,data,output_dir)
-    n_configs = len(option_configs)
+    n_configs = len(sim_configs)
     n_cases = len(sim_cases)
 
     summary_units = check_metric(metric)
@@ -397,10 +395,12 @@ def test_generation(sim_cases,option_configs,aerosol_configs,fitness=None,data=N
                 data_available = (seed == saved_data['seed'] and len(results) == n_cases)
             
             # Generate the option set even if the test wasn't run (needed in case we keep it!)
+            #clamp_opts = copy.deepcopy(default_opts)
+            #for param, val in option_configs[i_config].items():
+            #    clamp_opts[param] = val
+            #clamp_opts['aerosol_extra_opts'] = aerosol_configs[i_config]
             clamp_opts = copy.deepcopy(default_opts)
-            for param, val in option_configs[i_config].items():
-                clamp_opts[param] = val
-            clamp_opts['aerosol_extra_opts'] = aerosol_configs[i_config]
+            simulator.merge(clamp_opts,sim_configs[i_config])
 
             # If the file was not there or if the previous test was not compatible, run the
             # trial and save the results
@@ -424,9 +424,12 @@ def test_generation(sim_cases,option_configs,aerosol_configs,fitness=None,data=N
             if score > best_score:
                 best_score = score
                 best_config = copy.deepcopy(clamp_opts)
+                simulator.merge(best_config,sim_cases[0])
                 pbar.write(f' --> New best configuration found!')
-                with open(os.path.join(output_dir,'best_config.pkl'),'wb+') as f:
-                    pickle.dump(best_config,f)
+                temp_sim = simulator.simulator_obj.init_from_config(best_config)
+                temp_sim.store_config(os.path.join('best_config'))
+                #with open(os.path.join(output_dir,'best_config.pkl'),'wb+') as f:
+                #    pickle.dump(best_config,f)
                 np.savez(os.path.join(output_dir,f_compare),results=results,timing=timing,seed=seed,data=data_test)
             scores.append(score)
             gc.collect()
@@ -518,7 +521,13 @@ if __name__ == '__main__':
         else:
             # First generation - no identifier
             generation_id=''
-        best_config, best_score, scores = test_generation(sim_cases,G_option_configs,G_aerosol_configs,fitness=None,data=data,best_config=best_config,best_score=best_score,generation_id=generation_id,metric=metric,output_dir=output_dir)
+        G_configs = []
+        for i in range(len(G_option_configs)):
+            new_config = {}
+            simulator.merge(new_config,G_option_configs[i])
+            simulator.merge(new_config,G_aerosol_configs[i])
+            G_configs.append(new_config)
+        best_config, best_score, scores = test_generation(sim_cases,G_configs,fitness=None,data=data,best_config=best_config,best_score=best_score,generation_id=generation_id,metric=metric,output_dir=output_dir)
         np.savez(os.path.join(output_dir,f'G{i_generation:05d}_configs.npz'),sim_cases=sim_cases,option_configs=G_option_configs,aerosol_configs=G_aerosol_configs,scores=scores)
         i_generation += 1
     print(f'Optimization halted after {i_generation:d} generations. Best score was {best_score:.1f} with configuration as follows:')

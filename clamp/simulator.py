@@ -11,6 +11,7 @@ from clamp.contrail_properties import contrail_init
 
 from warnings import warn
 from time import time
+import copy
 
 # Use YAML for configuration storage
 import ruamel.yaml
@@ -136,6 +137,9 @@ class simulator_obj:
 
         # Uncodumented option: if set to true, garbage collection is forced at the start of each time step
         self.force_garbage_collection = force_garbage_collection
+
+        # In case we want to save the configuration used to initialize the simulator
+        self.initial_config = copy.deepcopy(self.full_config)
     
     @property
     def name(self):
@@ -150,29 +154,11 @@ class simulator_obj:
                     'segment_length','store_point_timeseries','force_garbage_collection','check_rhi']:
             sim_data[var] = getattr(self,var)
         return sim_data
-
-    def store_config(self,filename,append=True):
-        '''Stores the configuration data of the simulator in a file (created if not found). Arguments:
-        filename -- location to store the file (string). A .yaml extension is applied if not given.
-        append -- whether to append to the file or start a new one (default: True).
-        '''
-        if not filename.endswith('.yaml'):
-            savename = filename + '.yaml'
-        else:
-            savename = filename
-        
+    
+    @property
+    def full_config(self):
+        # Configuration including subcomponents
         config_data = {}
-        yaml = ruamel.yaml.YAML()
-
-        # Load the file if it already exists
-        if os.path.isfile(savename):
-            if not append:
-                raise FileExistsError(f'File {savename} already exists.')
-            with open(savename,'r') as f:
-                config_data = yaml.load(f)
-        
-        yaml.default_flow_style = False
-        
         for component in [self,self.met.grid,self.aerosol,self.history]:
             if component is None:
                 continue
@@ -180,7 +166,37 @@ class simulator_obj:
                 merge(config_data[component.name],component.config)
             else:
                 config_data[component.name] = component.config
+        return config_data
+
+    def store_config(self,filename,clobber=True,from_init=False):
+        '''Stores the configuration data of the simulator in a file (created if not found). Arguments:
+        filename -- location to store the file (string). A .yaml extension is applied if not given.
+        append -- whether to append to the file or start a new one (default: True).
+        from_init -- use the configuration which was present at initialization
+        '''
+        if not filename.endswith('.yaml'):
+            savename = filename + '.yaml'
+        else:
+            savename = filename
         
+        yaml = ruamel.yaml.YAML()
+
+        # Load the file if it already exists
+        if os.path.isfile(savename):
+            if not clobber:
+                raise FileExistsError(f'File {savename} already exists.')
+            # Appending causes too much confusion
+            #with open(savename,'r') as f:
+            #    config_data = yaml.load(f)
+        
+        yaml.default_flow_style = False
+
+        if from_init:
+            config_data = copy.deepcopy(self.initial_config)
+        else:
+            config_data = self.full_config
+        
+        # YAML dump routine can't handle numpy float64 values
         def convert_floats(d):
             for k, v in d.items():
                 if isinstance(v,dict):
