@@ -495,7 +495,7 @@ if __name__ == '__main__':
     if len(argv) > 1:
         output_dir = argv[1]
     else:
-        output_dir = 'calibration'
+        output_dir = 'calibrate_int_area'
     seed = settings['seed']
     rng = np.random.default_rng(seed)
     n_per_generation = settings['n_configs']
@@ -524,8 +524,8 @@ if __name__ == '__main__':
         G_configs = []
         for i in range(len(G_option_configs)):
             new_config = {}
-            simulator.merge(new_config,G_option_configs[i])
-            simulator.merge(new_config,G_aerosol_configs[i])
+            simulator.merge(new_config,copy.deepcopy(G_option_configs[i]))
+            simulator.merge(new_config,copy.deepcopy(G_aerosol_configs[i]))
             G_configs.append(new_config)
         best_config, best_score, scores = test_generation(sim_cases,G_configs,fitness=None,data=data,best_config=best_config,best_score=best_score,generation_id=generation_id,metric=metric,output_dir=output_dir)
         np.savez(os.path.join(output_dir,f'G{i_generation:05d}_configs.npz'),sim_cases=sim_cases,option_configs=G_option_configs,aerosol_configs=G_aerosol_configs,scores=scores)

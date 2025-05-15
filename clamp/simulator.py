@@ -51,6 +51,7 @@ except:
                 print('Simulation complete.')
 
 # Function description taken from https://stackoverflow.com/a/7205107/2092484
+# Careful! This can end up mutating b - use copies
 def merge(a: dict, b: dict, path=[], clobber=False):
     # Recursively merge dictionaries
     for key in b:
