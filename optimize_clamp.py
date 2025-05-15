@@ -495,7 +495,7 @@ if __name__ == '__main__':
     if len(argv) > 1:
         output_dir = argv[1]
     else:
-        output_dir = 'calibrate_int_area'
+        output_dir = 'calibrate'
     seed = settings['seed']
     rng = np.random.default_rng(seed)
     n_per_generation = settings['n_configs']
