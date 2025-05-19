@@ -427,7 +427,7 @@ def test_generation(sim_cases,sim_configs,fitness=None,data=None,best_config=Non
                 simulator.merge(best_config,sim_cases[0])
                 pbar.write(f' --> New best configuration found!')
                 temp_sim = simulator.simulator_obj.init_from_config(best_config)
-                temp_sim.store_config(os.path.join('best_config'))
+                temp_sim.store_config(os.path.join(output_dir,'best_config'))
                 #with open(os.path.join(output_dir,'best_config.pkl'),'wb+') as f:
                 #    pickle.dump(best_config,f)
                 np.savez(os.path.join(output_dir,f_compare),results=results,timing=timing,seed=seed,data=data_test)
