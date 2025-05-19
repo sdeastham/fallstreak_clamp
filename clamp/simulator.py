@@ -222,6 +222,8 @@ class simulator_obj:
         for filename in filenames:
             if not filename.endswith('.yaml'):
                 savename = filename + '.yaml'
+            else:
+                savename = filename
 
             yaml = ruamel.yaml.YAML()
             with open(savename,'r') as f:
