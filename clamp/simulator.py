@@ -241,8 +241,10 @@ class simulator_obj:
     @classmethod
     def init_from_file(cls, filenames, **kwargs):
         '''Initalize a simulation using a simulator configuration stored in a YAML file - or
-        multiple files, if desired.
-        filenames -- path(s) to YAML file(s) containing the configuration data for 
+        multiple files, if desired. If you want to read in the arguments but programmatically
+        make modifications before initializing the simulator, use read_config but then make
+        edits before calling init_from_config.
+        filenames -- path(s) to YAML file(s) containing the configuration data
         '''
         config = cls.read_config(filenames)
 
