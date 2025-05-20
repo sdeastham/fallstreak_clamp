@@ -50,6 +50,33 @@ except:
             if self.verbose:
                 print('Simulation complete.')
 
+def read_netcdf(filename,apcemm_shape=True,omega_var='w'):
+    import xarray as xr
+    with xr.open_dataset(filename) as ds:
+        p_met = ds['pressure'].values.astype(np.double) # hPa
+        temperature_met = ds['temperature'].values # K
+        shear_met = ds['shear'].values # m/s/m
+        omega_met = ds[omega_var].values # Pa/s
+        rhi_met = ds['relative_humidity_ice'].values / 100.0 # convert % to fraction
+        if 'time' in ds.variables:
+            t_met = ds['time'].values * 3600.0
+        else:
+            if apcemm_shape:
+                t_met = np.arange(rhi_met.shape[-1])
+            else:
+                t_met = np.arange(rhi_met.shape[0])
+    
+    # Force the first dimension to be time
+    if apcemm_shape and temperature_met.ndim > 1:
+        temperature_met = np.transpose(temperature_met)
+    if apcemm_shape and omega_met.ndim > 1:
+        omega_met = np.transpose(omega_met)
+    if apcemm_shape and shear_met.ndim > 1:
+        shear_met = np.transpose(shear_met)
+    if apcemm_shape and rhi_met.ndim > 1:
+        rhi_met = np.transpose(rhi_met)
+    return t_met, p_met, temperature_met, rhi_met, shear_met, omega_met
+
 # Function description taken from https://stackoverflow.com/a/7205107/2092484
 # Careful! This can end up mutating b - use copies
 def merge(a: dict, b: dict, path=[], clobber=False):
@@ -169,6 +196,38 @@ class simulator_obj:
                 config_data[component.name] = component.config
         return config_data
 
+    @staticmethod
+    def read_arbitary_met(filename,met_opts):
+        # Ensures that the met options dict contains all required data
+        if 'met_file' in met_opts['filepath'] and met_opts['filepath'] is not None:
+            (met_opts['time'], met_opts['pressure'], met_opts['temperature'], 
+             met_opts['rhi'], met_opts['shear'], met_opts['omega']) = read_netcdf(met_opts['filepath'])
+        n_times = np.asarray(met_opts['time']).size
+
+        # Allow for no updraft
+        if 'omega' not in met_opts:
+            omega_met = np.zeros(n_times)
+
+        # Make sure we have all the data we need
+        missing_vars = []
+        for var in ['time','pressure','temperature','rhi','shear','omega']:
+            if var not in met_opts.keys():
+                missing_vars.append(var)
+        assert len(missing_vars) == 0, 'Missing required meteorological variable(s): ' + ', '.join(missing_vars)
+
+        # Ensure that the meteorological data is in the form of numpy arrays
+        met_opts['time'] = np.asarray(met_opts['time'])
+        met_opts['pressure'] = np.asarray(met_opts['pressure'])
+
+        # Make sure we have time- and pressure-resolved data for all variables
+        targ_shape = (n_times,met_opts['pressure'].size)
+        misshaped_vars = []
+        for var in ['temperature','rhi','shear','omega']:
+            met_opts[var] = np.asarray(met_opts[var])
+            if met_opts[var].ndim != 2 or met_opts.shape != targ_shape:
+                misshaped_vars.append(var)
+        assert len(misshaped_vars) == 0, 'Meteorological variable(s) are incorrectly shaped: ' + ', '.join(misshaped_vars)
+
     def store_config(self,filename,clobber=True,from_init=False):
         '''Stores the configuration data of the simulator in a file (created if not found). Arguments:
         filename -- location to store the file (string). A .yaml extension is applied if not given.
@@ -277,8 +336,9 @@ class simulator_obj:
             local_rhi = met_opts['layer_rhi']
             local_temperature = met_opts['reference_temperature']
         elif met_type == 'arbitrary':
-            local_rhi = np.interp(p_flight,met_opts['p_met'],met_opts['rhi_met']) # RHi at emission point
-            local_temperature = np.interp(p_flight,met_opts['p_met'],met_opts['T_met']) # Temperature at emission point
+            simulator_obj.read_arbitrary_met(met_opts)
+            local_rhi = np.interp(p_flight,p_met,rhi_met[0,:]) # RHi at emission point
+            local_temperature = np.interp(p_flight,p_met,temperature_met[0,:]) # Temperature at emission point
         brunt_vaisala = simulator_config['met']['brunt_vaisala'] if 'brunt_vaisala' in simulator_config['met'] else 0.0115
         f_survival, contrail_height, contrail_width = contrail_init(wingspan=wing_span, fuel_kg_s=fuel_rate,
                                                                     flight_speed=flight_velocity, temperature=local_temperature,
@@ -639,6 +699,7 @@ class simulator_obj:
         self.met.stored_dt = None
         self.met.reset_rhi()
 
+# DEPRECATED (2025-05-20)
 def setup_case_layer(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,nx_max=300,layer_depth=1000,rng_seed=None,
                      n_crystal_clusters: int=int(1e3),r_init: float=1.0e-9,
                      time_step: float=300.0, reference_temperature: float=200.0,
@@ -761,7 +822,6 @@ def setup_case_apcemm(f_apcemm: str, **kwargs):
     return setup_case_arbitrary(**clamp_opts)
     
 def read_apcemm_file(f_path,run_dir=None):
-    import xarray as xr
     # f_path:  filepath of input.yaml for APCEMM
     # run_dir: location from which APCEMM will be run. Default: dirname(f_path)
     if run_dir is None:
@@ -791,20 +851,15 @@ def read_apcemm_file(f_path,run_dir=None):
     soot_num_ei = soot_mass_ei * 1.0e-3 / soot_particle_mass # number emitted per kg fuel
     
     # Extract data from the met file
-    with xr.open_dataset(met_file) as ds:
-        p_met = ds['pressure'].values.astype(np.double) # hPa
-        T_met = ds['temperature'].values # K
-        shear_met = ds['shear'].values # m/s/m
-        omega_met = ds['w'].values # Pa/s
-        rhi_met = ds['relative_humidity_ice'].values / 100.0 # convert % to fraction
+    t_met, p_met, T_met, rhi_met, shear_met, omega_met = read_netcdf(met_file,apcemm_shape=True)
     
     # For now, met is fixed in CLAMP
     if rhi_met.ndim > 1:
-        rhi_met = rhi_met[:,0]
+        rhi_met = rhi_met[0,:]
     if T_met.ndim > 1:
-        T_met = T_met[:,0]
+        T_met = T_met[0,:]
     if shear_met.ndim > 1:
-        shear_met = shear_met[:,0]
+        shear_met = shear_met[0,:]
     
     T_init = np.interp(p_emit,np.flip(p_met),np.flip(T_met))
     rhi_emit = np.interp(p_emit,np.flip(p_met),np.flip(rhi_met))
@@ -814,4 +869,3 @@ def read_apcemm_file(f_path,run_dir=None):
                       p_met=p_met,T_met=T_met,shear_met=shear_met,rhi_met=rhi_met)
     
     return clamp_opts
-    
