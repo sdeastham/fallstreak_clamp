@@ -81,4 +81,4 @@ plt.show()
 
 The results should be as shown below.
 
-![alt text](image.png)
+![Screenshot of the result of running the example](img/reference_result.png)
