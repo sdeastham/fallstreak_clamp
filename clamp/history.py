@@ -127,7 +127,7 @@ class history_data_obj:
         loaded_history.i_store = n_valid
         return loaded_history
     
-    def quickplot(self,ax_arr=None):
+    def quickplot(self,ax_arr=None,label=None):
         import matplotlib.pyplot as plt
         if ax_arr is None:
             f, ax_arr = plt.subplots(2,2,figsize=(15,8))
@@ -144,7 +144,7 @@ class history_data_obj:
                 ax.set_xlabel('Time, hours')
             if var not in self.vars_0d:
                 continue
-            ax.plot(t,getattr(self,var))
+            ax.plot(t,getattr(self,var),label=label)
         return f, ax_arr
 
     @property
