@@ -34,7 +34,7 @@ The configuration for CLAMP is represented as a single `dict` with three items, 
 
 These can either be loaded from one or more `.yaml` files or defined programmatically. An example of the former is shown in the example below.
 
-#### Example
+#### Example with a simple layer
 Running the following code will simulate two contrails forming in stable, supersaturated layers - one at a local RHi of 105%, then one at 110%:
 
 ```
@@ -82,3 +82,38 @@ plt.show()
 The results should be as shown below.
 
 ![Screenshot of the result of running the example](img/reference_result.png)
+
+#### Example with arbitrary meteorology
+The following code will achieve the same as the above, but now by setting up an arbitrary meteorology. This
+approach can be adapted to either read in data from an outside model or from archived meteorological data,
+and can allow an evolving field (try setting `fade_time` to 3.0, for example):
+
+```
+import numpy as np
+import matplotlib.pyplot as plt
+import clamp.simulator
+from clamp.met_arbitrary import generate_layer
+from atmos_isa_mini import altitude_to_pressure, pressure_to_altitude
+config = clamp.simulator.simulator_obj.read_config(['configs/default_config.yaml','configs/simple_contrail'],allow_incomplete=False)
+p_flight = config['flight']['p_flight']
+T_flight = 217.0
+z_flight = pressure_to_altitude(np.asarray([p_flight*100.0]))[0]
+p_below = altitude_to_pressure(np.asarray([z_flight-1000.0]))[0] * 0.01
+max_rhi = 1.1 # fraction
+subsat_rhi = 0.5 # fraction
+layer_base_pressure = p_below # hPa
+shear = 6.0 # m/s/km
+
+f, ax_arr = None, None
+config['simulator']['rng_seed'] = 813910
+config['flight']['soot_ei'] = 2.0e13
+updraft_cm_s = 0.0
+for fade_time in [1.0,np.inf]:
+    config['met'] = generate_layer(p_flight=config['flight']['p_flight'],T_flight=T_flight,p_layer_base=layer_base_pressure,
+                                    layer_rhi=max_rhi,lapse_rate=-8.14,
+                                    shear=shear,subsat_rhi=subsat_rhi,rhi_fade_time=fade_time,updraft_cm_s=updraft_cm_s)
+    simulator = clamp.simulator.simulator_obj.init_from_config(config)
+    simulator.run_evolving(n_seconds=3600.0*24,t_met=config['met']['data']['time'],rhi_met=config['met']['data']['rhi'],T_met=config['met']['data']['temperature'],shear_met=config['met']['data']['shear'])
+    f, ax_arr = simulator.history.quickplot(ax_arr=ax_arr,label=f'Fade: {fade_time:.0f} hours')
+ax_arr.ravel()[0].legend()
+```

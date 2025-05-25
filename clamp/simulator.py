@@ -197,36 +197,64 @@ class simulator_obj:
         return config_data
 
     @staticmethod
-    def read_arbitary_met(filename,met_opts):
+    def read_arbitrary_met(met_config):
         # Ensures that the met options dict contains all required data
-        if 'met_file' in met_opts['filepath'] and met_opts['filepath'] is not None:
-            (met_opts['time'], met_opts['pressure'], met_opts['temperature'], 
-             met_opts['rhi'], met_opts['shear'], met_opts['omega']) = read_netcdf(met_opts['filepath'])
-        n_times = np.asarray(met_opts['time']).size
+
+        # All the variables expected to evolve over time
+        var_list_evolving = ['temperature','rhi','shear','omega']
+
+        # All the variables to be assigned
+        var_list = ['time','pressure'] + var_list_evolving
+        
+        # Isolate the sub-dict which contains the arguments to be passed to the met object
+        # for initialization
+        met_args = met_config['arguments']
+        if 'data' not in met_config.keys():
+            met_config['data'] = {}
+        met_data = met_config['data']
+
+        # Are we reading from file?
+        if 'filepath' in met_config and met_config['filepath'] is not None:
+            (met_data['time'], met_data['pressure'], met_data['temperature'], 
+             met_data['rhi'], met_data['shear'], met_data['omega']) = read_netcdf(met_config['filepath'])
+        n_times = np.asarray(met_data['time']).size
+        n_levels = np.asarray(met_data['pressure'].size)
+        targ_shape = (n_times,n_levels)
 
         # Allow for no updraft
-        if 'omega' not in met_opts:
-            omega_met = np.zeros(n_times)
+        if 'omega' not in met_config:
+            met_data['omega'] = np.zeros(targ_shape)
+        
+        # Convert from Pa/s to cm/s (up = positive)
+        # dz/dt up = -1 * (dp/dt) / (dp/dz) = -1 * (dp/dt) / (-1 * rho * g) = (dp/dt)/(rho*g)
+        # Ideal gas law
+        density = np.tile(met_data['pressure'][None,:],(n_times,1)) * 100.0 * molar_mass_air / (R_universal * met_data['temperature'])
+        met_data['updraft_cm_s'] = 100.0 * met_data['omega']/(density*g0)
 
         # Make sure we have all the data we need
         missing_vars = []
-        for var in ['time','pressure','temperature','rhi','shear','omega']:
-            if var not in met_opts.keys():
+        for var in var_list:
+            if var not in met_data.keys():
                 missing_vars.append(var)
         assert len(missing_vars) == 0, 'Missing required meteorological variable(s): ' + ', '.join(missing_vars)
 
         # Ensure that the meteorological data is in the form of numpy arrays
-        met_opts['time'] = np.asarray(met_opts['time'])
-        met_opts['pressure'] = np.asarray(met_opts['pressure'])
+        met_data['time'] = np.asarray(met_data['time'])
+        met_data['pressure'] = np.asarray(met_data['pressure'])
 
         # Make sure we have time- and pressure-resolved data for all variables
-        targ_shape = (n_times,met_opts['pressure'].size)
         misshaped_vars = []
-        for var in ['temperature','rhi','shear','omega']:
-            met_opts[var] = np.asarray(met_opts[var])
-            if met_opts[var].ndim != 2 or met_opts.shape != targ_shape:
+        for var in var_list_evolving:
+            met_data[var] = np.asarray(met_data[var])
+            if met_data[var].ndim != 2 or met_data[var].shape != targ_shape:
                 misshaped_vars.append(var)
         assert len(misshaped_vars) == 0, 'Meteorological variable(s) are incorrectly shaped: ' + ', '.join(misshaped_vars)
+
+        # Assign data used in initializing the met object
+        met_args['p_met'] = met_data['pressure']
+        met_args['T_met'] = met_data['temperature'][0,:]
+        met_args['rhi_met'] = met_data['rhi'][0,:]
+        met_args['shear_met'] = met_data['shear'][0,:]
 
     def store_config(self,filename,clobber=True,from_init=False):
         '''Stores the configuration data of the simulator in a file (created if not found). Arguments:
@@ -270,7 +298,7 @@ class simulator_obj:
             yaml.dump(config_data,f)
 
     @staticmethod
-    def read_config(filenames):
+    def read_config(filenames,allow_incomplete=False):
         '''Read one or more YAML configuration files into a single dictionary
         '''
         if isinstance(filenames, str):
@@ -294,7 +322,12 @@ class simulator_obj:
         for field_check in ['flight','simulator','met']:
             if field_check not in config.keys():
                 missing.append(field_check)
-        assert len(missing) == 0, f'Missing the following field(s) from the configuration file(s): {", ".join(missing):s}'
+        if len(missing) > 0:
+            missing_msg = f'Missing the following field(s) from the configuration file(s): {", ".join(missing):s}'
+            if allow_incomplete:
+                print(missing_msg)
+            else:
+                raise ValueError(missing_msg)
         return config
 
     @classmethod
@@ -312,7 +345,9 @@ class simulator_obj:
     @classmethod
     def init_from_config(cls, simulator_config: dict,
                          r_init: float = 1.0e-9, activation_fraction: float=1.0,
-                         x_range=[-1500.0,1500.0], y_range=[-1500.0,200.0]):
+                         x_range=[-1500.0,1500.0], y_range=[-1500.0,200.0],
+                         verbose=True):
+        # WARNING: This will mutate the simulator_config object!
         
         # Unpack the options
         flight_opts = simulator_config['flight']
@@ -336,9 +371,11 @@ class simulator_obj:
             local_rhi = met_opts['layer_rhi']
             local_temperature = met_opts['reference_temperature']
         elif met_type == 'arbitrary':
-            simulator_obj.read_arbitrary_met(met_opts)
-            local_rhi = np.interp(p_flight,p_met,rhi_met[0,:]) # RHi at emission point
-            local_temperature = np.interp(p_flight,p_met,temperature_met[0,:]) # Temperature at emission point
+            # This loads all the data into the config object
+            simulator_obj.read_arbitrary_met(simulator_config['met'])
+            # Flip fields so that pressure is INCREASING - otherwise interpolation fails
+            local_rhi = np.interp(p_flight,np.flip(met_opts['p_met']),np.flip(met_opts['rhi_met'])) # RHi at emission point
+            local_temperature = np.interp(p_flight,np.flip(met_opts['p_met']),np.flip(met_opts['T_met'])) # Temperature at emission point
         brunt_vaisala = simulator_config['met']['brunt_vaisala'] if 'brunt_vaisala' in simulator_config['met'] else 0.0115
         f_survival, contrail_height, contrail_width = contrail_init(wingspan=wing_span, fuel_kg_s=fuel_rate,
                                                                     flight_speed=flight_velocity, temperature=local_temperature,
@@ -348,6 +385,8 @@ class simulator_obj:
         n_crystals = activated_soot_ei * f_survival * fuel_rate / flight_velocity # crystals/m
         if n_crystals <= 0.0:
             # Contrail did not survive vortex sinking
+            if verbose:
+                print('Contrail did not survive vortex sinking')
             return None
 
         # Add fuel water and recompute r_init
@@ -716,6 +755,7 @@ def setup_case_layer(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,nx_max=300,layer_d
                      wing_span = 63.0, brunt_vaisala = 0.0115,
                      activation_fraction: float = 1.0, # Fraction of emitted soot which gets activated
                      **kwargs):
+    raise ValueError('This routine is no longer suppoted. Use configuration reading instead.')
     x_range = [-1500,1500]
     y_range = [min(-1.2 * layer_depth,-1*(500+layer_depth)),200]
     #y_range = [-1500.0,200.0]
@@ -778,6 +818,7 @@ def setup_case_arbitrary(  p_flight=200.0,dx=100,dy=10,nx_max=300,rng_seed=None,
                            wing_span = 63.0, brunt_vaisala = 0.0115,
                            activation_fraction: float = 1.0,
                            **kwargs):
+    raise ValueError('This routine is no longer suppoted. Use configuration reading instead.')
     x_range = [-1500,1500]
     y_range = [-initial_y_depth,200]
     ei_h2o = 1.25 # kg H2O/kg water
@@ -804,7 +845,7 @@ def setup_case_arbitrary(  p_flight=200.0,dx=100,dy=10,nx_max=300,rng_seed=None,
     r_init_modified = np.cbrt(3.0*m_init/(4.0*np.pi*997.0))
 
     grid_opts = dict(x_range=x_range, dx=dx, y_range=y_range, dy=dy)
-    met_opts = dict(p_emit=p_flight,p_met=p_met,T_met=T_met,rhi_met=rhi_met,
+    met_opts = dict(p_flight=p_flight,p_met=p_met,T_met=T_met,rhi_met=rhi_met,
                     shear_met=shear_met,updraft_cm_s=updraft_cm_s)
     aerosol_opts = dict(n_crystals=n_crystals,plume_width=contrail_width,plume_depth=contrail_height,
                         n_clusters=n_clusters,r_init=r_init_modified,y_boundary=-np.inf) | aerosol_extra_opts
