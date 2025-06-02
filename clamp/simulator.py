@@ -155,6 +155,7 @@ class simulator_obj:
         # Do we use an adaptive grid?
         self.adaptive_grid = nx_max > 0
         self.nx_max = nx_max
+        self.allow_shrinking = True
         
         # How long is the segment we are representing, and how quickly is that changing?
         self.segment_length = segment_length # assume 1 km
@@ -638,7 +639,7 @@ class simulator_obj:
         # Reset the advection arrays
         self.met.stored_dt = None
         self.met.reset_rhi()
-    
+
     def check_grid(self,x_buffer=5.0e3,extension_factor=5,
                    base_buffer=250.0,ceil_buffer=100.0):
         # x_buffer: minimum distance between the grid edge and the contrail
@@ -658,49 +659,60 @@ class simulator_obj:
         if self.check_rhi:
             # Has any water perturbation reached the edge?
             rhi_delta = (np.sum(np.abs(self.met.h2o_molec_density - self.met.h2o_molec_density_background),axis=0)>1e10).nonzero()[0]
-            if len(rhi_delta) == 0:
-                rhi_x_max = x_max
-                rhi_x_min = x_min
-            else:
+            if len(rhi_delta) > 0:
                 rhi_x_max = xe[rhi_delta[-1]+1]
                 rhi_x_min = xe[rhi_delta[0]]
-            expand_right = max(rhi_x_max,x_max) >= xe[-1] - x_buffer
-            expand_left = min(rhi_x_min,x_min) <= xe[0] + x_buffer
-        else:
-            expand_right = x_max >= xe[-1] - x_buffer
-            expand_left = x_min <= xe[0] + x_buffer
+                x_max = max(rhi_x_max,x_max)
+                x_min = min(rhi_x_min,x_min)
+        
+        expand_right = x_max >= xe[-1] - x_buffer
+        expand_left = x_min <= xe[0] + x_buffer
         expand_ceil = y_max >= ye[-1] - ceil_buffer
         expand_base = y_min <= ye[0] + base_buffer
-        
-        if not (expand_right or expand_left or expand_ceil or expand_base):
+
+        allow_shrinking = self.allow_shrinking
+        shrink_ceil = allow_shrinking and ((not expand_ceil) and (y_max < ye[-1] - ceil_buffer))
+        shrink_right = allow_shrinking and ((not expand_right) and (x_max < xe[-1] - x_buffer))
+        shrink_left = allow_shrinking and ((not expand_left) and (x_min > xe[0] + x_buffer))
+
+        expand_any = expand_right or expand_left or expand_ceil or expand_base
+        shrink_any = shrink_left or shrink_right or shrink_ceil
+
+        if not (expand_any or shrink_any):
             return
+        
         # If we got here, we have some expanding to do!
         # Fortunately there's only one 2D field: water vapour
         # Vertical extension first
-        if expand_ceil or expand_base:
+        if expand_ceil or expand_base or shrink_ceil:
             h2o_old = self.met.h2o_molec_density.copy()
             y_range = [ye[0],ye[-1]]
             dy = np.mean(np.diff(ye))
-            n_new = 0
+            old_ny = self.met.grid.ny
+            new_ny = old_ny
             base_offset = 0
             ceil_offset = 0
+            ny_copy = old_ny
             if expand_ceil:
                 ceil_offset = int(np.ceil(ceil_buffer/dy))
-                n_new += ceil_offset
+                new_ny += ceil_offset
                 y_range[1] += ceil_offset * dy
+            elif shrink_ceil:
+                new_ny = int(np.ceil((y_max + ceil_buffer - ye[0])/dy))
+                y_range[1] = ye[0] + (new_ny*dy)
+                ny_copy = new_ny # Don't copy all the old edges
             if expand_base:
                 base_offset = int(np.ceil(base_buffer/dy))
-                n_new += base_offset
+                new_ny += base_offset
                 y_range[0] -= base_offset * dy
-            old_ny = self.met.grid.ny
-            new_ny = n_new + old_ny
             # Calculate new y-edges
             ye_new = np.zeros(new_ny+1)
-            ye_new[base_offset:(base_offset+old_ny+1)] = ye.copy()
+            # We don't shrink from the base, so we'll always take data from the bottom-most level
+            ye_new[base_offset:(base_offset+ny_copy+1)] = ye.copy()[:(ny_copy+1)]
             for i in range(base_offset):
                 ye_new[i] = ye[0] - (base_offset - i)*dy
             for i in range(ceil_offset):
-                ye_new[base_offset+old_ny+1+i] = ye[-1] + (i+1)*dy
+                ye_new[base_offset+ny_copy+1+i] = ye[-1] + (i+1)*dy
             # Midpoints will be overwritten during regeneration
             self.met.grid.update_y(ye_new,force_2d=True)
             self.met.regenerate_profiles()
@@ -710,10 +722,10 @@ class simulator_obj:
             #is_old = np.full(h2o_new.shape,False)
             #is_old[base_offset:(base_offset+old_ny),:] = True
             #h2o_new[is_old] = h2o_old.copy()
-            h2o_new[base_offset:(base_offset+old_ny),:] = h2o_old.copy()
+            h2o_new[base_offset:(base_offset+ny_copy),:] = h2o_old.copy()[:ny_copy]
             self.met.h2o_molec_density = h2o_new
         
-        if expand_right or expand_left:
+        if expand_right or expand_left or shrink_left or shrink_right:
             h2o_old = self.met.h2o_molec_density.copy()
             x_range = [xe[0],xe[-1]]
             # How many more cells would the buffer be?
@@ -721,19 +733,38 @@ class simulator_obj:
             dx = self.met.grid.dx
             n_new = int(np.ceil(extension_factor*x_buffer/dx))
             x_buffer_rounded = dx * n_new
-            left_offset = 0
+            old_nx = self.met.grid.nx
+            # Which columns should be copied from the old field?
+            old_left = 0
+            old_right = old_nx
+            # What columns should they be copied to?
+            left_offset_from = 0
+            left_offset_to = 0
+            nx_copy = old_nx
             if expand_right:
                 x_range[1] += x_buffer_rounded
+            elif shrink_right:
+                x_range[1] = dx*np.ceil((x_max + x_buffer)/dx)
+                nx_copy = int((x_range[1] - xe[0])/dx)
             if expand_left:
-                left_offset = n_new
                 x_range[0] -= x_buffer_rounded
-            old_nx = self.met.grid.nx
+                left_offset_to = n_new
+            elif shrink_left:
+                # Copy into a reduced domain
+                n_lost = int(np.floor(((x_min - x_buffer) - xe[0])/dx))
+                x_range[0] = xe[0] + dx*n_lost
+                left_offset_from = n_lost
+                nx_copy -= n_lost
+            xe_old = xe.copy()
             self.met.grid.update_x(x_range,dx,force_2d=True)
-            h2o_new = np.tile(self.met.h2o_1D_initial[:,None],(1,self.met.grid.nx))
-            h2o_new[:,left_offset:(left_offset+old_nx)] = h2o_old.copy()
+            new_nx = self.met.grid.nx
+            h2o_new = np.tile(self.met.h2o_1D_initial[:,None],(1,new_nx))
+            xe_new = self.met.grid.x_edge.copy()
+            h2o_new[:,left_offset_to:left_offset_to+nx_copy] = h2o_old.copy()[:,left_offset_from:left_offset_from+nx_copy]
             self.met.h2o_molec_density = h2o_new.copy()
             # Regenerate the "background" H2O field
             self.met.h2o_molec_density_background = np.tile(self.met.h2o_1D_initial[:,None],(1,self.met.grid.nx))
+            
         # Reset the advection arrays
         self.met.stored_dt = None
         self.met.reset_rhi()
