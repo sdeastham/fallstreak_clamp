@@ -223,7 +223,7 @@ class simulator_obj:
         targ_shape = (n_times,n_levels)
 
         # Allow for no updraft
-        if 'omega' not in met_config:
+        if 'omega' not in met_data:
             met_data['omega'] = np.zeros(targ_shape)
         
         # Convert from Pa/s to cm/s (up = positive)
@@ -516,7 +516,15 @@ class simulator_obj:
             if evolve_shear:
                 met_args['shear_met'] = shear_met[i_met]
             if evolve_updraft:
-                met_args['updraft_cm_s'] = updraft_met[i_met]
+                if updraft_met.ndim > 1:
+                    # Use the updraft velocity at the mean crystal altitude
+                    y_mean = np.sum(self.aerosol.y * self.aerosol.crystals_per_cluster)/np.sum(self.aerosol.crystals_per_cluster)
+                    i_altitude = np.searchsorted(self.met.y_met,y_mean) - 1
+                    updraft_cm_s = updraft_met[i_met,i_altitude]
+                else:
+                    # Only one updraft given for all altitudes
+                    updraft_cm_s = updraft_met[i_met]
+                met_args['updraft_cm_s'] = updraft_cm_s
             return met_args
         
         # Check which meteorology period we are in
@@ -548,13 +556,13 @@ class simulator_obj:
                     t_met_end = t_met[i_met+1]
                 dt_section = t_met_end - self.t
                 t_before = self.t
-                self.run_fixed(dt_store=dt_store,n_seconds=dt_section,verbose=False,**kwargs)
+                self.run_fixed(dt_store=dt_store,n_seconds=dt_section,verbose=False,pbar=pbar,**kwargs)
                 # Allow for the fact that the step may not have completed
-                pbar.update(int(self.t - t_before))
+                #pbar.update(int(self.t - t_before))
             # Make sure the progress bar shows completion
             pbar.update(int(t_end-self.t))
     
-    def run_fixed(self,dt_store: int=300,n_seconds: int=12*3600,verbose: bool=True,max_runtime: float=np.inf):
+    def run_fixed(self,dt_store: int=300,n_seconds: int=12*3600,verbose: bool=True,max_runtime: float=np.inf,pbar=None):
         # Set up the storage object if it doesn't already exist
         if self.history is None:
             n_store = int(np.ceil(n_seconds/dt_store))
@@ -568,22 +576,27 @@ class simulator_obj:
             
         run_end = n_seconds + self.t
         t_clock_start = time()
-        with tqdm(total=n_seconds,disable=not verbose,unit='sim s') as pbar:
-            while self.t < run_end:
-                t_prev = self.t
-                self.met.update_time(self.t)
-                self.advance()
-                if self.t >= self.next_store:
-                    self.history.store(self.t,self.aerosol,self.met,self.segment_length)
-                    self.next_store += dt_store
-                # Halt the simulation if no crystal clusters remain
-                if self.aerosol.n_clusters == 0:
-                    pbar.update(int(run_end-t_prev))
-                    break
-                t_clock = time()
-                if (t_clock - t_clock_start) > max_runtime:
-                    break
-                pbar.update(int(self.t-t_prev))
+        #with tqdm(total=n_seconds,disable=not verbose,unit='sim s') as pbar:
+        local_pbar = pbar is None
+        if local_pbar:
+            pbar = tqdm(total=int(n_seconds),disable=not verbose, unit='sim s')
+        while self.t < run_end:
+            t_prev = self.t
+            self.met.update_time(self.t)
+            self.advance()
+            if self.t >= self.next_store:
+                self.history.store(self.t,self.aerosol,self.met,self.segment_length)
+                self.next_store += dt_store
+            pbar.update(int(self.t-t_prev))
+            # Check for possible end conditions
+            if self.aerosol.n_clusters == 0:
+                break
+            t_clock = time()
+            if (t_clock - t_clock_start) > max_runtime:
+                break
+        if local_pbar:
+            pbar.update(int(run_end-self.t))
+            pbar.close()
     
     def stretch_segment(self,stretch_factor):
         # Stretching should manifest as:

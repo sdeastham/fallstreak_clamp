@@ -9,7 +9,8 @@ from datetime import datetime, timedelta
 
 class met_obj:
     # Assume we are being given a vertical profile, with quantities defined at a series of pressures
-    def __init__(self,grid: grid_obj,p_flight,p_met,T_met,rhi_met,shear_met=None,wind_met=None,updraft_cm_s=0.0, t_init: datetime=None, horizontal_eddy_diffusivity: float=10.0):
+    def __init__(self,grid: grid_obj,p_flight,p_met,T_met,rhi_met,shear_met=None,wind_met=None,
+                 updraft_cm_s=0.0, t_init: datetime=None, horizontal_eddy_diffusivity: float=10.0):
         
         # Allocate an altitude to each met data point
         self.p_ref = p_flight # hPa
