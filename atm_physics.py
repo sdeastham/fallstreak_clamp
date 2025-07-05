@@ -40,6 +40,7 @@ def p_sat_ice_wmo(T: float) -> float:
     # K -> Pa
     # Reproduced in the 2023 edition of Guide to Instruments and Methods of Observation volume 1, annex 4B
     # https://library.wmo.int/records/item/68695-guide-to-instruments-and-methods-of-observation?language_id=13&back=&offset=
+    # Permalink: https://library.wmo.int/idurl/4/68695
     # WMO recommends that this should not be used below -60 C; agreement is good with Goff-Gratch down to about 150 K,
     # but error relative to Sonntag exceeds 1% at 186.6 K. This is about the limit of temperatures at 50 hPa in the
     # Antarctic polar vortex, so will assume we can go ahead with the WMO formulation for now
@@ -57,12 +58,50 @@ def p_sat_ice_gg(T: float) -> float:
                    + 0.876793*(1 - T/ 273.16)
                    + np.log10(6.1071)))
 
+# Define default choices
 def p_sat_ice(T: float) -> float:
     # K -> Pa
     return p_sat_ice_wmo(T)
 
 def dp_sat_ice_dt(T: float) -> float:
     return dp_sat_ice_wmo_dt(T)
+
+# Liquid saturation temperatures
+A_l = 611.2
+B_l = 17.62
+C_l = 243.12
+D_l = -273.15
+wmo_liq_A = A_l
+wmo_liq_B = B_l
+wmo_liq_D = B_l * D_l
+wmo_liq_C = C_l + D_l
+def p_sat_liq_wmo(T: float) -> float:
+    '''Estimate saturation pressure in Pa (WMO, 2024). Adapted to be in K.
+    T -- temperature in K
+    '''
+    return wmo_liq_A * np.exp(((wmo_liq_B * T + wmo_liq_D)  / (T + wmo_liq_C)))
+
+dpldT_prefactor = (wmo_liq_B*wmo_liq_C - wmo_liq_D)
+def dp_sat_liq_wmo_dT(T: float) -> float:
+    '''Derivative of the WMO liquid saturation pressure equation.
+    '''
+    CT = wmo_liq_C+T
+    return p_sat_liq_wmo(T) * dpldT_prefactor / (CT*CT)
+
+def p_sat_liq_sonntag(T: float) -> float:
+    '''Estimate saturation pressure in Pa (Sonntag, 1994).
+    T -- temperature in K
+    '''
+    return (100.0 * np.exp(-6096.9385 / T
+                                 + 16.635794 - 0.02711193 * T
+                                 + 1.673952e-5 * T * T
+                                 + 2.433502 * np.log(T)))
+
+# Define default choices
+def p_sat_liq(T: float) -> float:
+    return p_sat_liq_wmo(T)
+def dp_sat_liq_dT(T: float) -> float:
+    return dp_sat_liq_wmo_dT(T)
 
 def latent_heat_sublimation(T):
     #Ls0 = 2.834e6 # Ls at 273.15 K

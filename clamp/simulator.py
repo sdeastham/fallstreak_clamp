@@ -3,6 +3,7 @@ import numpy.typing as nptyping
 import os
 import atm_physics
 from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
+from schmidt_appleman import calculate_critical_temperature
 
 from clamp.aerosol import aerosol
 from clamp.grid import grid_obj
@@ -320,7 +321,7 @@ class simulator_obj:
 
         # Check that we have all the major fields
         missing = []
-        for field_check in ['flight','simulator','met']:
+        for field_check in ['flight','simulator','met','early_plume']:
             if field_check not in config.keys():
                 missing.append(field_check)
         if len(missing) > 0:
@@ -353,20 +354,23 @@ class simulator_obj:
         # Unpack the options
         flight_opts = simulator_config['flight']
         met_opts    = simulator_config['met']['arguments']
+        epm_opts    = simulator_config['early_plume']
 
         p_flight        = flight_opts['p_flight']
         flight_velocity = flight_opts['flight_velocity']
         fuel_rate       = flight_opts['fuel_rate']
-        soot_ei         = flight_opts['soot_ei']
         wing_span       = flight_opts['wing_span']
         ei_h2o          = flight_opts['ei_h2o']
+        efficiency      = flight_opts['efficiency']
+
+        # Override soot EI if too low (optional). Teoh et al. (2022) uses 10^13 particles per kg fuel
+        # DOI: 10.1021/acs.est.2c05781
+        total_particle_ei = max(flight_opts['soot_ei'],epm_opts['minimum_particle_ei'])
 
         # Fuel rate is kg/s
         fuel_water = ei_h2o * fuel_rate / flight_velocity
-        activated_soot_ei = soot_ei*activation_fraction
 
-        # Use Lottermoser and Unterstrasser (2025) to determine the contrail dimensions and 
-        # vortex sinking crystal losses
+        # Retrieve local conditions
         met_type = simulator_config['met']['met_type']
         if met_type == 'layer':
             local_rhi = met_opts['layer_rhi']
@@ -377,17 +381,48 @@ class simulator_obj:
             # Flip fields so that pressure is INCREASING - otherwise interpolation fails
             local_rhi = np.interp(p_flight,np.flip(met_opts['p_met']),np.flip(met_opts['rhi_met'])) # RHi at emission point
             local_temperature = np.interp(p_flight,np.flip(met_opts['p_met']),np.flip(met_opts['T_met'])) # Temperature at emission point
+        
+        # Calculate the Schmidt-Appleman temperature as described in Bräuer et al. (2021)
+        # DOI: 10.1029/2020GL092166
+        LHV = flight_opts['lower_heating_value'] if 'lower_heating_value' in flight_opts else 43.2e6 # J/kg - default is for kerosene
+        local_rhl = local_rhi * atm_physics.p_sat_ice(local_temperature) / atm_physics.p_sat_liq(local_temperature)
+        schmidt_appleman_temperature = calculate_critical_temperature(p_flight*100.0,efficiency,local_rhl,ei_h2o,LHV,skip_newton_for_tlm=False)
+        dT_SAC = local_temperature - schmidt_appleman_temperature
+
+        if epm_opts['check_sac'] and dT_SAC > 0.0:
+            if verbose:
+                print(f'Schmidt-Appleman criterion not met: T_amb {local_temperature:.2f} > T_SAC {schmidt_appleman_temperature:.2f} K')
+            return None
+        
+        # Model the early plume phase
+        epm_choice = epm_opts['early_plume'].lower()
+        if epm_choice == 'brauer_2021':
+            # Activation from Bräuer et al. (2021) as implemented in
+            # Eq. 2 of Teoh et al. (2022).
+            # Bräuer et al. (2021): 10.1029/2020GL092166
+            # Teoh et al. (2022)
+            activation_fraction = -0.661 * np.exp(dT_SAC) + 1.0
+        elif epm_choice == 'fixed':
+            # Use the fraction passed in earlier
+            pass
+        else:
+            raise ValueError('Invalid choice of early plume model. Use either fixed or brauer_2021.')
+        
+        activated_particle_ei = total_particle_ei*activation_fraction
+        
+        # Use Lottermoser and Unterstrasser (2025) to determine the contrail dimensions and 
+        # vortex sinking crystal losses
         brunt_vaisala = simulator_config['met']['brunt_vaisala'] if 'brunt_vaisala' in simulator_config['met'] else 0.0115
         f_survival, contrail_height, contrail_width = contrail_init(wingspan=wing_span, fuel_kg_s=fuel_rate,
                                                                     flight_speed=flight_velocity, temperature=local_temperature,
-                                                                    rh_ice=local_rhi*100.0, EI_ice_eff=activated_soot_ei,
+                                                                    rh_ice=local_rhi*100.0, EI_ice_eff=activated_particle_ei,
                                                                     brunt_vaisala=brunt_vaisala)
         
-        n_crystals = activated_soot_ei * f_survival * fuel_rate / flight_velocity # crystals/m
+        n_crystals = activated_particle_ei * f_survival * fuel_rate / flight_velocity # crystals/m
         if n_crystals <= 0.0:
             # Contrail did not survive vortex sinking
             if verbose:
-                print('Contrail did not survive vortex sinking')
+                print('SAC satisfied, but contrail did not survive vortex sinking.')
             return None
 
         # Add fuel water and recompute r_init

@@ -9,6 +9,10 @@ simulator:
   store_point_timeseries: false
   force_garbage_collection: true
   check_rhi: false
+early_plume:
+  check_sac: true
+  early_plume: brauer_2021
+  minimum_particle_ei: 1e13
 grid:
   dx: 310.0
   dy: 30.0

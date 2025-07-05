@@ -17,3 +17,4 @@ flight:
   fuel_rate: 3.0
   wing_span: 60.9
   ei_h2o: 1.25
+  efficiency: 0.3
