@@ -2,6 +2,7 @@ simulator:
   rng_seed:
   share_initial_water: true
   init_lognormal: true
+  lognorm_standard_deviation: 1.5
   dt_default: 60
   nx_max: 1000
   gridded_vars: []
@@ -17,6 +18,7 @@ grid:
   dx: 20.0
   dy: 5.0
 aerosol:
+  use_kelvin_effect: true
   allow_settling: true
   allow_negative_values: false
   yx_scaling: 5.0

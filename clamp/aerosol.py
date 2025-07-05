@@ -526,29 +526,37 @@ class aerosol:
         beta_factor = area_1d * growth_prefactor # Does not change with each iteration
         B_factor = cell_assignments @ beta_factor
         beta_zeta = beta_factor * zeta_factor
+
+        # Slightly repetitive
+        radius_factor = 1.0/(self._mass_factor_cbrt*np.cbrt(self.crystals_per_cluster))
         
         # y is expressed in kg of water to facilitate the conservation equation
         y = np.zeros(n_vars)
         y[:n_cells] = met.h2o_mass.flat[idx_1d_unique]
         y[n_cells:] = cluster_mass
         
-        def rhs(t,y):
-            # Calculate the rate of change of cell and cluster water mass in kg/s
-            cluster_mass = y[n_cells:] # kg per cluster
-            cell_mass = y[:n_cells] # kg per cell
-            # If the cluster mass has gone negative that's not necessarily fatal, but the cluster
-            # should no longer take up or release water. The deficit will be taken from the cell
-            # mass afterwards.
-            cluster_mass_cbrt = np.maximum(0.0,np.cbrt(cluster_mass))
-            
-            bmz = beta_zeta * cell_mass
-            # Rate of change of CLUSTER mass (not crystal mass!) per second
-            dmdt_clusters = alpha_factor * cluster_mass_cbrt * ((cell_assignments @ bmz) - B_factor)
-            # Rate of change of cell water mass per second
-            dmdt_cells = beta_factor * (1.0 - cell_mass * zeta_factor) * (cell_assignments.transpose() @ 
-                                                                                  (alpha_factor*cluster_mass_cbrt))
-            dmdt = np.concatenate([dmdt_cells,dmdt_clusters])
-            return dmdt
+        if self.kelvin_effect:
+            growth_sys = growth_system(n_cells,self.n_clusters,alpha_factor,beta_factor,zeta_factor,
+                                       a_k,radius_factor,cell_assignments)
+            rhs = growth_sys.rhs
+        else:
+            def rhs(t,y):
+                # Calculate the rate of change of cell and cluster water mass in kg/s
+                cluster_mass = y[n_cells:] # kg per cluster
+                cell_mass = y[:n_cells] # kg per cell
+                # If the cluster mass has gone negative that's not necessarily fatal, but the cluster
+                # should no longer take up or release water. The deficit will be taken from the cell
+                # mass afterwards.
+                cluster_mass_cbrt = np.maximum(0.0,np.cbrt(cluster_mass))
+                
+                bmz = beta_zeta * cell_mass
+                # Rate of change of CLUSTER mass (not crystal mass!) per second
+                dmdt_clusters = alpha_factor * cluster_mass_cbrt * ((cell_assignments @ bmz) - B_factor)
+                # Rate of change of cell water mass per second
+                dmdt_cells = beta_factor * (1.0 - cell_mass * zeta_factor) * (cell_assignments.transpose() @ 
+                                                                                    (alpha_factor*cluster_mass_cbrt))
+                dmdt = np.concatenate([dmdt_cells,dmdt_clusters])
+                return dmdt
             
         solver_args = {}
         
@@ -826,3 +834,92 @@ class aerosol:
 
         # Sanity check..
         self.cull_evaporated()
+
+# Code first draft generated using Gemini Flash 2.5, refined by hand
+import numpy as np
+from scipy.sparse import csr_matrix, issparse
+
+# This allows the problem to be solved including the Kelvin effect. However, that does end up being about an order
+# of magnitude slower!
+class growth_system:
+    def __init__(self, n_cells, n_clusters, alpha_factor, beta_factor, zeta_factor, a_k, radius_factor, cell_assignments):
+        self.n_cells = n_cells
+        self.n_clusters = n_clusters
+        self.alpha_factor = alpha_factor
+        self.beta_factor = beta_factor
+        self.zeta_factor = zeta_factor
+        self.a_k = a_k
+        self.radius_factor = radius_factor
+        
+        # Ensure cell_assignments is a CSR sparse matrix
+        if not issparse(cell_assignments):
+            self.cell_assignments = csr_matrix(cell_assignments)
+        else:
+            # If it's already sparse, convert to CSR for consistent and often best performance
+            # for row-wise operations, which are common here.
+            self.cell_assignments = cell_assignments.tocsr() 
+
+    def rhs(self, t, y):
+        cluster_mass = y[self.n_cells:]
+        cell_mass = y[:self.n_cells]
+
+        cluster_mass_cbrt = np.maximum(0.0, np.cbrt(cluster_mass))
+        m_zeta = cell_mass * self.zeta_factor
+        radius = np.maximum(1.0e-15, cluster_mass_cbrt * self.radius_factor)
+        inv_radius = 1.0 / radius
+
+        # Calculate kelvin_term_minus_1_matrix (dense)
+        exponent_matrix = np.outer(inv_radius, self.a_k)
+        kelvin_term_minus_1_matrix = np.exp(exponent_matrix)
+        mask_small_radius_rows = (radius <= 1.0e-15)
+        kelvin_term_minus_1_matrix[mask_small_radius_rows, :] = -1.0
+
+        # Create dense terms that will multiply the sparse matrix
+        dense_multiplier = (
+            (m_zeta[np.newaxis, :] - kelvin_term_minus_1_matrix) *
+            self.beta_factor[np.newaxis, :] *
+            self.alpha_factor[:, np.newaxis] *
+            cluster_mass_cbrt[:, np.newaxis]
+        )
+
+        # Element-wise multiplication: sparse * dense -> sparse result
+        # This is where the sparsity is leveraged for computation
+        mass_rate_sparse_matrix = self.cell_assignments.multiply(dense_multiplier)
+
+        # Eliminate explicit zeros immediately after multiplication
+        mass_rate_sparse_matrix.eliminate_zeros()
+
+        # Apply the condition: if cluster_mass_cbrt[i] <= 0.0, zero out corresponding row
+        rows_to_zero_mask = (cluster_mass_cbrt <= 0.0) # Boolean array (n_clusters,)
+
+        if np.any(rows_to_zero_mask):
+            # Create a mask for the entire sparse matrix where rows are affected
+            # This will be a boolean array of shape (n_clusters, n_cells), 
+            # then flatten it to match the internal storage order of non-zero elements.
+            
+            # The sparse matrix has non-zero elements (row_idx, col_idx).
+            # We want to select only those (row_idx, col_idx) where row_idx is in `rows_to_zero_mask`.
+            
+            # Get the indices of non-zero elements in the matrix (rows, cols)
+            nz_rows, _ = mass_rate_sparse_matrix.nonzero()
+            
+            # Create a boolean mask for the `data` array directly
+            # This mask will be True for non-zero elements that are in a row designated for zeroing.
+            mask_data_to_zero = rows_to_zero_mask[nz_rows]
+            
+            # Set the values in the .data array to 0.0 using this mask
+            mass_rate_sparse_matrix.data[mask_data_to_zero] = 0.0
+            
+            # Remove the now-zero entries from the sparse matrix structure
+            mass_rate_sparse_matrix.eliminate_zeros()
+
+        # Calculate dmdt_clusters (sum rows)
+        # .sum(axis=1) returns a dense array with shape (n_clusters)
+        dmdt_clusters = mass_rate_sparse_matrix.sum(axis=1).flatten()
+
+        # Calculate dmdt_cells (sum columns)
+        # .sum(axis=0) returns a dense array with shape (n_cells)
+        dmdt_cells = -mass_rate_sparse_matrix.sum(axis=0).flatten()
+
+        dmdt = np.concatenate([dmdt_cells, dmdt_clusters])
+        return dmdt
