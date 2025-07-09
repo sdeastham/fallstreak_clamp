@@ -588,10 +588,22 @@ class aerosol:
                 # Calculate the rate of change of cell and cluster water mass in kg/s
                 cluster_mass = y[n_cells:] # kg per cluster
                 cell_mass = y[:n_cells] # kg per cell
-                # If the cluster mass has gone negative that's not necessarily fatal, but the cluster
-                # should no longer take up or release water. The deficit will be taken from the cell
-                # mass afterwards.
-                cluster_mass_cbrt = np.maximum(0.0,np.cbrt(cluster_mass))
+                # If the cluster mass has gone negative that's not necessarily fatal, but you
+                # end up with a non-physical source term. Using the absolute value ensures that
+                # overshoot past zero results in mass being (proportionately) transferred
+                # Any remaining mass deficit will be taken from the cell mass afterwards.
+                cluster_mass_cbrt = np.abs(np.cbrt(cluster_mass))
+
+                # If the negative radius is allowed, you get the following:
+                # -ve radius, subsat   --> dmdt cluster +ve, dmdt cell -ve << PROBLEM - DIVERGENT
+                # -ve radius, supersat --> dmdt cluster -ve, dmdt cell +ve << PROBLEM - DIVERGENT
+                # +ve radius, subsat   --> dmdt cluster -ve, dmdt cell +ve
+                # +ve radius, supersat --> dmdt cluster +ve, dmdt cell -ve
+
+                # By forcing use of the absolute radii, subsaturation still results in "shrinkage"
+                # but more importantly supersaturation can result in recovery of a cluster. This is
+                # important when a cluster is transiently forced below zero mass by an excessive
+                # time step length!
                 
                 bmz = beta_zeta * cell_mass
                 # Rate of change of CLUSTER mass (not crystal mass!) per second
@@ -612,7 +624,9 @@ class aerosol:
         if self.ode_max_step is not None:
             solver_args['max_step'] = self.ode_max_step
         
-        solution = sci_int.solve_ivp(rhs,[0,dt],y,method=self.ode_solver,**solver_args)
+        #starting_step_min=10.0
+        starting_step_min=np.inf
+        solution = sci_int.solve_ivp(rhs,[0,dt],y,method=self.ode_solver,first_step=min(starting_step_min,dt),**solver_args)
         y_updated = solution['y'][:,-1]
         
         new_cell_mass = y_updated[:n_cells]
@@ -907,7 +921,8 @@ class growth_system:
         cluster_mass = y[self.n_cells:]
         cell_mass = y[:self.n_cells]
 
-        cluster_mass_cbrt = np.maximum(0.0, np.cbrt(cluster_mass))
+        #cluster_mass_cbrt = np.maximum(0.0, np.cbrt(cluster_mass))
+        cluster_mass_cbrt = np.abs(np.cbrt(cluster_mass))
         m_zeta = cell_mass * self.zeta_factor
         radius = np.maximum(1.0e-15, cluster_mass_cbrt * self.radius_factor)
         inv_radius = 1.0 / radius
