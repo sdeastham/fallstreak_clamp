@@ -32,6 +32,9 @@ except:
             self.update_pcg_freq = 10.0
             self.next_update_pcg = self.update_pcg_freq
             self.verbose = not disable
+            # For update
+            self.n_last_update = 0
+            self.t = time()
         def __enter__(self):
             if self.verbose:
                 print('Beginning simulation')
@@ -101,6 +104,7 @@ class simulator_obj:
                  share_initial_water=True,init_lognormal: bool=True,lognorm_standard_deviation: float=1.5,
                  store_point_timeseries: bool=False, met_type: str='layer', nx_max: int=300,
                  gridded_vars = ['iwc','rhi'],check_rhi=False,segment_length=1000.0,
+                 vortex_loss_fraction: float=0.0,
                  force_garbage_collection: bool=False):
         if met_type == 'layer':
             from clamp.met import met_obj
@@ -123,19 +127,29 @@ class simulator_obj:
         # To allow simulator to be stored and loaded,
         # save one-time configuration variables
         self.share_initial_water = share_initial_water
-        self.init_lognormal = init_lognormal
+        # If SD is 1.0, the population is monodisperse
+        self.init_lognormal = init_lognormal and (lognorm_standard_deviation > 1.0)
         
         grid = grid_obj(**grid_opts)
         met = met_obj(grid,**met_opts)
         aerosol_pop = aerosol(**aerosol_opts,rng=self.rng)
         
+        if not self.init_lognormal:
+            # Apply vortex losses before equilibrium growth. If
+            # a log-normal size distribution is used, the crystal
+            # losses are applied there instead
+            aerosol_pop.scale_crystal_count(1.0-vortex_loss_fraction)
+
         # Force all available water to be taken up.
         # Alternatively can request five minutes of growth.
         if share_initial_water:
             aerosol_pop.grow_equilibrium(met)
             #aerosol_pop.grow(met,600.0)
-        if init_lognormal:
-            aerosol_pop.init_lognormal(standard_deviation=lognorm_standard_deviation)
+        if self.init_lognormal:
+            # Vortex losses are used to truncate the distribution, removing
+            # the smallest crystals
+            aerosol_pop.init_lognormal(standard_deviation=lognorm_standard_deviation,
+                                       vortex_loss_fraction=vortex_loss_fraction)
         
         self.met = met
         self.aerosol = aerosol_pop
@@ -418,13 +432,14 @@ class simulator_obj:
                                                                     rh_ice=local_rhi*100.0, EI_ice_eff=activated_particle_ei,
                                                                     brunt_vaisala=brunt_vaisala)
         
-        n_crystals = activated_particle_ei * f_survival * fuel_rate / flight_velocity # crystals/m
-        if n_crystals <= 0.0:
+        n_crystals = activated_particle_ei * fuel_rate / flight_velocity # crystals/m
+        if f_survival <= 0.0:
             # Contrail did not survive vortex sinking
             if verbose:
                 print('SAC satisfied, but contrail did not survive vortex sinking.')
             return None
-
+        
+        
         # Add fuel water and recompute r_init
         m_init = ((4.0/3.0) * np.pi * 997.0 * r_init * r_init * r_init) + (fuel_water/n_crystals)
         r_init_modified = np.cbrt(3.0*m_init/(4.0*np.pi*997.0))
@@ -435,7 +450,7 @@ class simulator_obj:
                      'x_range': x_range, 'y_range': y_range}
         
         instance = cls(grid_opts=grid_opts,aerosol_opts=aerosol_opts,met_type=met_type,
-                       met_opts=met_opts | {'p_flight': p_flight}, **simulator_config['simulator'])
+                       met_opts=met_opts | {'p_flight': p_flight}, vortex_loss_fraction=f_survival, **simulator_config['simulator'])
         return instance
     
     def __repr__(self):

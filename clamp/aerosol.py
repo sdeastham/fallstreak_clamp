@@ -17,8 +17,9 @@ class aerosol:
     def __init__(self,n_crystals=int(1e9),plume_width=60,plume_depth=500,n_clusters=1e3,r_init=1.0e-9,
                  y_boundary=-np.inf,rng=None,use_kelvin_effect=False,allow_settling=True,mesh_init=False,
                  n_clusters_max=1e5,habit='droxtal',ode_solver='RK23',ode_atol=None,ode_rtol=None,
-                 ode_max_step=None,assignment_approach: int=2,yx_scaling: float=5.0,**kwargs):
-        # Kelvin effect is off by default as it matters most:
+                 ode_max_step=None,assignment_approach: int=2,yx_scaling: float=5.0,
+                 **kwargs):
+        # Kelvin effect is off for most of the simulation as it matters most:
         #  a) during vortex sinking; and
         #  b) when particles compete in late contrail life.
         # However, on a), we initialize the model _after_ vortex sinking,
@@ -26,7 +27,11 @@ class aerosol:
         # number effective EI. Meanwhile we typically have sparsely-distributed
         # superparticles in late contrail life, making it tricky to represent
         # competition although it may be possible to compensate by having
-        # new particles spawn when there are too few per m3?).
+        # new particles spawn when there are too few per m3?). The Kelvin
+        # effect calculation is also much slower than the standard calculation.
+        # Instead, as long as the user specifies a log-normal distribution, the
+        # vortex sinking losses are applied specifically to the smallest particles
+        # to approximate the spectral ripening effect.
         
         # Constants
         self.density = 997.0 # kg/m3
@@ -226,32 +231,65 @@ class aerosol:
         met.advect_h2o(dt)
         self.clear()
 
-    def init_lognormal(self,standard_deviation=1.2):
-        # Apply a log-normal distribution to the aerosol population.
-        # Take the current total mass, crystal count, and cluster count
-        # to define the distribution. Each cluster will still have
-        # the same number of crystals, but the radii will be defined
-        # to ensure that the log-normal distribution is respected.
-        # This only works when all the clusters have the same crystal count!
+    def init_lognormal(self,standard_deviation=1.2,vortex_loss_fraction=0.0):
+        '''Apply a log-normal distribution to the aerosol population.
+        Take the current total mass, crystal count, and cluster count
+        to define the distribution. Each cluster will still have
+        the same number of crystals, but the radii will be defined
+        to ensure that the log-normal distribution is respected.
+        This only works when all the clusters have the same crystal count!
+        standard_deviation -- geometric standard deviation (sigma in Equation 2 of Unterstrasser and Sölch 2010, S in Grainger's description)
+        vortex_loss_fraction -- fraction of smallest ice crystals to cull (Kelvin effect approximation)
+        '''
         import scipy.special
         total_mass = np.sum(self.cluster_mass)
         # Properties of the number distribution
-        sigma = np.log(standard_deviation)
+        # sigma_l here is ln(S) in Grainger, or ln(sigma) in Unterstrasser and Solch (2010)
+        sigma_l = np.log(standard_deviation)
+        N_0 = np.sum(self.crystals_per_cluster)
+        V_0 = total_mass / self.density
+        r_median = np.cbrt(3.0 * V_0/(4.0 * np.pi * N_0 * (np.exp(9.0*sigma_l*sigma_l/2.0))))
+        mu_l = np.log(r_median)
         # Properties of the volume distribution
-        sigma_v = sigma
+        sigma_v = sigma_l
         # Precalculated factors
-        offset = sigma * 3 / np.sqrt(2)
-        # Need this so that we have the "lower" value of the first bin
-        upper_erf = -1.0 # erf(ln(0)) --> -1
+        sqrt2 = np.sqrt(2.0)
+        offset = sigma_l * 3.0 / sqrt2
+        mu_v = mu_l + (3.0*sigma_l*sigma_l)
+
+        if vortex_loss_fraction > 0.0:
+            # Reduce the number of crystals in each cluster
+            self.crystals_per_cluster *= (1.0 - vortex_loss_fraction)
+            # We still have the same total water mass, but have now undergone some
+            # spectral ripening. As a first approximation, assume that this manifests
+            # as evaporation of the smallest crystals. To represent this, we just need
+            # to figure out the mass represented by the smallest N% of crystals
+            arg = scipy.special.erfinv(2.0*vortex_loss_fraction - 1.0)
+            upper_erf = scipy.special.erf(arg-offset)
+            print(f'ARG/UPPER_ERF: {arg} {upper_erf} {offset}')
+            mu_minimum = arg*sigma_l*sqrt2 + mu_l # log of the lowermost radius
+            lost_volume_fraction = 0.5 * (1.0 + scipy.special.erf((mu_minimum-mu_v)/(sigma_v*sqrt2)))
+            print(f'CUTOFF RADIUS: {np.exp(mu_minimum)*1.0e9:0.2f} nm. Volume loss: {lost_volume_fraction:.4%} from crystal loss of {vortex_loss_fraction:.4%}')
+
+            # Finally, for the loop below to make sense we have to scale up the mass in 
+            # the distribution to account for the lost mass in the left tail
+            scaled_mass = total_mass / (1.0 - lost_volume_fraction)
+        else:
+            scaled_mass = total_mass
+            upper_erf = -1.0 # erf(ln(0)) --> -1
+
         for i_cluster in range(self.n_clusters):
             lower_erf = upper_erf
-            frac_next = (i_cluster+1)/self.n_clusters
+            frac_next = vortex_loss_fraction + (1.0-vortex_loss_fraction)*(i_cluster+1)/self.n_clusters
             arg = scipy.special.erfinv(2.0*frac_next - 1)
             upper_erf = scipy.special.erf(arg-offset)
             volume_fraction = 0.5*(upper_erf - lower_erf)
-            mass_per_crystal = total_mass * volume_fraction / self.crystals_per_cluster[i_cluster]
+            mass_per_crystal = scaled_mass * volume_fraction / self.crystals_per_cluster[i_cluster]
             self.radius[i_cluster] = np.cbrt(mass_per_crystal / self._mass_factor)
-    
+
+    def apply_vortex_losses(self,assume_smallest=True):
+        pass
+
     @staticmethod
     def compute_water_change(grid,old_cluster_mass,water_uptake,y_idx,x_idx):
         water_change = np.zeros(grid.shape)
@@ -352,6 +390,12 @@ class aerosol:
         self.__cell_assignments = None
         self.__idx_1d_unique = None
     
+    def scale_crystal_count(self,scaling_factor):
+        # Scale crystal numbers while preserving mass
+        mass_per_crystal_new = self.mass / scaling_factor
+        self.radius = np.cbrt(mass_per_crystal_new)/self._mass_factor_cbrt
+        self.crystals_per_cluster *= scaling_factor
+
     # Avoid needless computations by storing private versions of variables which
     # are costly to compute. These variables are ONLY affected by the number and
     # location of clusters - so they need to be cleared whenever clusters are
