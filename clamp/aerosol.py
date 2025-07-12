@@ -266,10 +266,10 @@ class aerosol:
             # to figure out the mass represented by the smallest N% of crystals
             arg = scipy.special.erfinv(2.0*vortex_loss_fraction - 1.0)
             upper_erf = scipy.special.erf(arg-offset)
-            print(f'ARG/UPPER_ERF: {arg} {upper_erf} {offset}')
+            #print(f'ARG/UPPER_ERF: {arg} {upper_erf} {offset}')
             mu_minimum = arg*sigma_l*sqrt2 + mu_l # log of the lowermost radius
             lost_volume_fraction = 0.5 * (1.0 + scipy.special.erf((mu_minimum-mu_v)/(sigma_v*sqrt2)))
-            print(f'CUTOFF RADIUS: {np.exp(mu_minimum)*1.0e9:0.2f} nm. Volume loss: {lost_volume_fraction:.4%} from crystal loss of {vortex_loss_fraction:.4%}')
+            #print(f'CUTOFF RADIUS: {np.exp(mu_minimum)*1.0e9:0.2f} nm. Volume loss: {lost_volume_fraction:.4%} from crystal loss of {vortex_loss_fraction:.4%}')
 
             # Finally, for the loop below to make sense we have to scale up the mass in 
             # the distribution to account for the lost mass in the left tail
