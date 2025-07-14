@@ -245,24 +245,14 @@ class aerosol:
         '''
         import scipy.special
 
-        print(' '.join(['WARNING'] * 10))
-        print('DISABLING spectral ripening for test purposes')
-        apply_spectral_ripening = False
-        print('FORCING no vortex sinking loss')
-        vortex_loss_fraction = 0.0
-        print('DOWNSCALING mass to match US2010 mean radius')
-        temp_factor = 1.0
-        temp_factor = 0.028
-        print(f'Standard deviation parameter S is {standard_deviation:.2f}')
-        print(' '.join(['WARNING'] * 10))
-
-        total_mass = np.sum(self.cluster_mass) * temp_factor
-        # Properties of the number distribution
-        log_SDm_n = np.log(standard_deviation)
-        print(f'ln(S) = {log_SDm_n:.4f}; S = {standard_deviation:.4f}')
+        # Totals across the distribution
+        total_mass = np.sum(self.cluster_mass)
         N_0 = np.sum(self.crystals_per_cluster)
         V_0 = total_mass / self.density
-        print(f'N0,V0,M0,D0: {N_0:.5e}, {V_0:.5e}, {total_mass:.5e}, {np.cbrt(V_0*6.0/(N_0*np.pi))*1.0e6:.2f} um))')
+
+        # Properties of the number distribution
+        log_SDm_n = np.log(standard_deviation)
+        
         # Equation 3 of US 2010
         mean_mass = total_mass / N_0
         width_param = np.exp(log_SDm_n*log_SDm_n)
@@ -273,54 +263,46 @@ class aerosol:
         # Precalculated factors
         sqrt2 = np.sqrt(2.0)
 
+        # Cumulative distribution function of volume with respect
+        # to crystal mass.
         def vol_cdf(log_m):
             arg = (log_m - (mu0+log_SDm_n*log_SDm_n))/log_SDm_n
             return 0.5*(1.0+scipy.special.erf(arg/sqrt2))
+        
+        # Fraction of the number size distribution below the upper radius
+        n_upper = 0.0
+        # Total fraction not excluded from the calculation
+        n_included = max(0.0,min(1.0,1.0 - vortex_loss_fraction))
+        # Define how much of the unadjusted mass distribution remains after spectral ripening.
+        # The point here is to ensure that 
+        if n_included < 1.0:
+            n_upper = 1.0 - n_included
+            # Mass of the nth crystal
+            mu_upper = sqrt2 * log_SDm_n * scipy.special.erfinv(2.0*n_upper-1) + mu0
+            mass_upper = vol_cdf(mu_upper)
+            # How much of the PDF are we actually using? We need this because
+            # we still want to capture all the volume - but we will only use
+            # a portion of the CDF.
+            mass_in_distribution = 1.0 - mass_upper
+        else:
+            mass_in_distribution = 1.0
+            mu_upper = -np.inf
+            mass_upper = 0.0
+        self.crystals_per_cluster *= n_included
+        n_bounds = np.linspace(1.0-n_included,1.0,self.n_clusters+1)
 
-        if True:
-            # Upper radius (starts at zero, obviously). Don't actually need this!
-            #r_upper = 0.0
-            # Fraction of the number size distribution below the upper radius
-            n_upper = 0.0
-            # Fraction of the volume (i.e. mass) size distribution below the upper radius
-            #v_upper = 0.0 
-            # Total fraction not excluded from the calculation
-            n_included = max(0.0,min(1.0,1.0 - vortex_loss_fraction))
-            if n_included < 1.0:
-                n_upper = 1.0 - n_included
-                # Mass of the nth crystal
-                mu_upper = sqrt2 * log_SDm_n * scipy.special.erfinv(2.0*n_upper-1) + mu0
-                mass_upper = vol_cdf(mu_upper)
-                # How much of the PDF are we actually using? We need this because
-                # we still want to capture all the volume - but we will only use
-                # a portion of the CDF.
-                mass_in_distribution = 1.0 - mass_upper
-            else:
-                mass_in_distribution = 1.0
-                mu_upper = -np.inf
-                mass_upper = 0.0
-            self.crystals_per_cluster *= n_included
-            n_bounds = np.linspace(1.0-n_included,1.0,self.n_clusters+1)
-            max_density = 0.0 # dn/dlnr
-            for i_cluster in range(self.n_clusters):
-                mass_lower = mass_upper # f_v,l
-                n_upper = n_bounds[i_cluster+1]
-                mu_lower = mu_upper # Not strictly needed
-                mu_upper = sqrt2 * log_SDm_n * scipy.special.erfinv(2.0*n_upper-1) + mu0
-                mass_upper = vol_cdf(mu_upper)
-                mass_cluster = mass_upper - mass_lower
-                mass_adjusted = mass_cluster / mass_in_distribution
-                v_per_crystal = mass_adjusted * V_0 / (self.crystals_per_cluster[i_cluster])
-                new_radius = np.cbrt(3.0*v_per_crystal/(4.0*np.pi))
-                self.radius[i_cluster] = new_radius
-
-                r_lower = np.cbrt(3.0*np.exp(mu_lower)/(4.0*np.pi*self.density))
-                r_upper = np.cbrt(3.0*np.exp(mu_upper)/(4.0*np.pi*self.density))
-                dn_dlnr = self.crystals_per_cluster[i_cluster]/(np.log(r_upper)-np.log(r_lower))
-                if dn_dlnr > max_density:
-                    mode_r = [r_lower,new_radius,r_upper]
-                    max_density = dn_dlnr
-            print(f'Max r/r/r: {mode_r[0]*1.0e6:12.4f}/{mode_r[1]*1.0e6:12.4f}/{mode_r[2]*1.0e6:12.4f}')
+        # Define the entire distribution
+        for i_cluster in range(self.n_clusters):
+            mass_lower = mass_upper # f_v,l
+            n_upper = n_bounds[i_cluster+1]
+            #mu_lower = mu_upper # Not strictly needed
+            mu_upper = sqrt2 * log_SDm_n * scipy.special.erfinv(2.0*n_upper-1) + mu0
+            mass_upper = vol_cdf(mu_upper)
+            mass_cluster = mass_upper - mass_lower
+            mass_adjusted = mass_cluster / mass_in_distribution
+            v_per_crystal = mass_adjusted * V_0 / (self.crystals_per_cluster[i_cluster])
+            new_radius = np.cbrt(3.0*v_per_crystal/(4.0*np.pi))
+            self.radius[i_cluster] = new_radius
 
     def init_lognormal_radius(self,standard_deviation=1.2,vortex_loss_fraction=0.0,apply_spectral_ripening=True):
         '''Apply a log-normal RADIUS distribution to the aerosol population.
