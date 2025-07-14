@@ -231,8 +231,99 @@ class aerosol:
         met.advect_h2o(dt)
         self.clear()
 
-    def init_lognormal(self,standard_deviation=1.2,vortex_loss_fraction=0.0):
-        '''Apply a log-normal distribution to the aerosol population.
+    def init_lognormal(self,standard_deviation=1.2,vortex_loss_fraction=0.0,apply_spectral_ripening=True):
+        '''Apply a log-normal MASS distribution to the aerosol population.
+        Take the current total mass, crystal count, and cluster count
+        to define the distribution. Each cluster will still have
+        the same number of crystals, but the radii will be defined
+        to ensure that the log-normal distribution is respected.
+        We are following here Unterstrasser and Sölch 2010 (hereafter
+        US2010), who defined a normal distribution of number with
+        respect to crystal mass rather than crystal radius.
+        standard_deviation -- geometric standard deviation in mass (sigma in Equation 2 of US2010)
+        vortex_loss_fraction -- fraction of smallest ice crystals to cull (Kelvin effect approximation)
+        '''
+        import scipy.special
+
+        print(' '.join(['WARNING'] * 10))
+        print('DISABLING spectral ripening for test purposes')
+        apply_spectral_ripening = False
+        print('FORCING no vortex sinking loss')
+        vortex_loss_fraction = 0.0
+        print('DOWNSCALING mass to match US2010 mean radius')
+        temp_factor = 1.0
+        temp_factor = 0.028
+        print(f'Standard deviation parameter S is {standard_deviation:.2f}')
+        print(' '.join(['WARNING'] * 10))
+
+        total_mass = np.sum(self.cluster_mass) * temp_factor
+        # Properties of the number distribution
+        log_SDm_n = np.log(standard_deviation)
+        print(f'ln(S) = {log_SDm_n:.4f}; S = {standard_deviation:.4f}')
+        N_0 = np.sum(self.crystals_per_cluster)
+        V_0 = total_mass / self.density
+        print(f'N0,V0,M0,D0: {N_0:.5e}, {V_0:.5e}, {total_mass:.5e}, {np.cbrt(V_0*6.0/(N_0*np.pi))*1.0e6:.2f} um))')
+        # Equation 3 of US 2010
+        mean_mass = total_mass / N_0
+        width_param = np.exp(log_SDm_n*log_SDm_n)
+        # The geometric mean mass (m0 in US2010) takes the role of the median
+        # radius in a standard size distribution
+        m0 = mean_mass / np.sqrt(width_param)
+        mu0 = np.log(m0)
+        # Precalculated factors
+        sqrt2 = np.sqrt(2.0)
+
+        def vol_cdf(log_m):
+            arg = (log_m - (mu0+log_SDm_n*log_SDm_n))/log_SDm_n
+            return 0.5*(1.0+scipy.special.erf(arg/sqrt2))
+
+        if True:
+            # Upper radius (starts at zero, obviously). Don't actually need this!
+            #r_upper = 0.0
+            # Fraction of the number size distribution below the upper radius
+            n_upper = 0.0
+            # Fraction of the volume (i.e. mass) size distribution below the upper radius
+            #v_upper = 0.0 
+            # Total fraction not excluded from the calculation
+            n_included = max(0.0,min(1.0,1.0 - vortex_loss_fraction))
+            if n_included < 1.0:
+                n_upper = 1.0 - n_included
+                # Mass of the nth crystal
+                mu_upper = sqrt2 * log_SDm_n * scipy.special.erfinv(2.0*n_upper-1) + mu0
+                mass_upper = vol_cdf(mu_upper)
+                # How much of the PDF are we actually using? We need this because
+                # we still want to capture all the volume - but we will only use
+                # a portion of the CDF.
+                mass_in_distribution = 1.0 - mass_upper
+            else:
+                mass_in_distribution = 1.0
+                mu_upper = -np.inf
+                mass_upper = 0.0
+            self.crystals_per_cluster *= n_included
+            n_bounds = np.linspace(1.0-n_included,1.0,self.n_clusters+1)
+            max_density = 0.0 # dn/dlnr
+            for i_cluster in range(self.n_clusters):
+                mass_lower = mass_upper # f_v,l
+                n_upper = n_bounds[i_cluster+1]
+                mu_lower = mu_upper # Not strictly needed
+                mu_upper = sqrt2 * log_SDm_n * scipy.special.erfinv(2.0*n_upper-1) + mu0
+                mass_upper = vol_cdf(mu_upper)
+                mass_cluster = mass_upper - mass_lower
+                mass_adjusted = mass_cluster / mass_in_distribution
+                v_per_crystal = mass_adjusted * V_0 / (self.crystals_per_cluster[i_cluster])
+                new_radius = np.cbrt(3.0*v_per_crystal/(4.0*np.pi))
+                self.radius[i_cluster] = new_radius
+
+                r_lower = np.cbrt(3.0*np.exp(mu_lower)/(4.0*np.pi*self.density))
+                r_upper = np.cbrt(3.0*np.exp(mu_upper)/(4.0*np.pi*self.density))
+                dn_dlnr = self.crystals_per_cluster[i_cluster]/(np.log(r_upper)-np.log(r_lower))
+                if dn_dlnr > max_density:
+                    mode_r = [r_lower,new_radius,r_upper]
+                    max_density = dn_dlnr
+            print(f'Max r/r/r: {mode_r[0]*1.0e6:12.4f}/{mode_r[1]*1.0e6:12.4f}/{mode_r[2]*1.0e6:12.4f}')
+
+    def init_lognormal_radius(self,standard_deviation=1.2,vortex_loss_fraction=0.0,apply_spectral_ripening=True):
+        '''Apply a log-normal RADIUS distribution to the aerosol population.
         Take the current total mass, crystal count, and cluster count
         to define the distribution. Each cluster will still have
         the same number of crystals, but the radii will be defined
@@ -242,14 +333,31 @@ class aerosol:
         vortex_loss_fraction -- fraction of smallest ice crystals to cull (Kelvin effect approximation)
         '''
         import scipy.special
-        total_mass = np.sum(self.cluster_mass)
+
+        print(' '.join(['WARNING'] * 10))
+        print('DISABLING spectral ripening for test purposes')
+        apply_spectral_ripening = False
+        print('DOWNSCALING mass to match US2010 mean radius')
+        temp_factor = 1.0
+        temp_factor = 0.3
+        print(f'Standard deviation parameter S is {standard_deviation:.2f}')
+        print(' '.join(['WARNING'] * 10))
+
+        total_mass = np.sum(self.cluster_mass) * temp_factor
         # Properties of the number distribution
         # sigma_l here is ln(S) in Grainger, or ln(sigma) in Unterstrasser and Solch (2010)
         sigma_l = np.log(standard_deviation)
+        print(f'Sigma = {sigma_l:.4f}; SD = {standard_deviation:.4f}')
         N_0 = np.sum(self.crystals_per_cluster)
         V_0 = total_mass / self.density
         r_median = np.cbrt(3.0 * V_0/(4.0 * np.pi * N_0 * (np.exp(9.0*sigma_l*sigma_l/2.0))))
-        mu_l = np.log(r_median)
+        r_mode = r_median * np.exp(-1.0 * (sigma_l*sigma_l))
+        print(f'Median radius: {r_median*1.0e6:.5f} um; mode radius: {r_mode*1.0e6:.5f}')
+        mean_mass = total_mass / N_0
+        width_param = np.exp(sigma_l*sigma_l)
+        geometric_mean_mass = mean_mass / np.sqrt(width_param)
+        print(f'Mean mass: {mean_mass*1.0e12:.6f}; geometric mean mass m0: {geometric_mean_mass*1.0e12:.6f} ng')
+        mu_l = np.log(r_median) # Equation 32 of Grainger
         # Properties of the volume distribution
         sigma_v = sigma_l
         # Precalculated factors
@@ -257,38 +365,50 @@ class aerosol:
         offset = sigma_l * 3.0 / sqrt2
         mu_v = mu_l + (3.0*sigma_l*sigma_l)
 
-        if vortex_loss_fraction > 0.0:
-            # Reduce the number of crystals in each cluster
-            self.crystals_per_cluster *= (1.0 - vortex_loss_fraction)
-            # We still have the same total water mass, but have now undergone some
-            # spectral ripening. As a first approximation, assume that this manifests
-            # as evaporation of the smallest crystals. To represent this, we just need
-            # to figure out the mass represented by the smallest N% of crystals
-            arg = scipy.special.erfinv(2.0*vortex_loss_fraction - 1.0)
-            upper_erf = scipy.special.erf(arg-offset)
-            #print(f'ARG/UPPER_ERF: {arg} {upper_erf} {offset}')
-            mu_minimum = arg*sigma_l*sqrt2 + mu_l # log of the lowermost radius
-            lost_volume_fraction = 0.5 * (1.0 + scipy.special.erf((mu_minimum-mu_v)/(sigma_v*sqrt2)))
-            #print(f'CUTOFF RADIUS: {np.exp(mu_minimum)*1.0e9:0.2f} nm. Volume loss: {lost_volume_fraction:.4%} from crystal loss of {vortex_loss_fraction:.4%}')
-
-            # Finally, for the loop below to make sense we have to scale up the mass in 
-            # the distribution to account for the lost mass in the left tail
-            scaled_mass = total_mass / (1.0 - lost_volume_fraction)
-        else:
-            scaled_mass = total_mass
-            upper_erf = -1.0 # erf(ln(0)) --> -1
-
-        for i_cluster in range(self.n_clusters):
-            lower_erf = upper_erf
-            frac_next = vortex_loss_fraction + (1.0-vortex_loss_fraction)*(i_cluster+1)/self.n_clusters
-            arg = scipy.special.erfinv(2.0*frac_next - 1)
-            upper_erf = scipy.special.erf(arg-offset)
-            volume_fraction = 0.5*(upper_erf - lower_erf)
-            mass_per_crystal = scaled_mass * volume_fraction / self.crystals_per_cluster[i_cluster]
-            self.radius[i_cluster] = np.cbrt(mass_per_crystal / self._mass_factor)
-
-    def apply_vortex_losses(self,assume_smallest=True):
-        pass
+        if True:
+            # Upper radius (starts at zero, obviously). Don't actually need this!
+            #r_upper = 0.0
+            # Fraction of the number size distribution below the upper radius
+            n_upper = 0.0
+            # Fraction of the volume (i.e. mass) size distribution below the upper radius
+            v_upper = 0.0 
+            # Total fraction not excluded from the calculation
+            #n_included = 1.0 - vortex_loss_fraction
+            n_included = 1.0
+            if n_included < 1.0:
+                n_upper = 1.0 - n_included
+                mu_upper = sqrt2 * sigma_l * scipy.special.erfinv(2.0*n_upper-1)+mu_l
+                arg = (mu_upper - mu_v)/(sqrt2*sigma_v)
+                v_upper = 0.5*(1.0 + scipy.special.erf(arg))
+                # How much of the PDF are we actually using? We need this because
+                # we still want to capture all the volume - but we will only use
+                # a portion of the CDF.
+                v_in_distribution = 1.0 - v_upper
+            else:
+                v_in_distribution = 1.0
+                mu_upper = -np.inf
+            self.crystals_per_cluster *= n_included
+            n_per_cluster = n_included / self.n_clusters
+            n_bounds = np.linspace(1.0-n_included,1.0,self.n_clusters+1)
+            max_density = 0.0 # dn/dlnr
+            max_density_radius = None
+            for i_cluster in range(self.n_clusters):
+                v_lower = v_upper # f_v,l
+                n_upper = n_bounds[i_cluster+1]
+                mu_lower = mu_upper # Not strictly needed
+                mu_upper = sqrt2 * sigma_l * scipy.special.erfinv(2.0*n_upper-1)+mu_l
+                arg = (mu_upper - mu_v)/(sqrt2*sigma_v)
+                v_upper = 0.5*(1.0 + scipy.special.erf(arg))
+                v_cluster = v_upper - v_lower
+                v_adjusted = v_cluster / v_in_distribution
+                v_per_crystal = v_adjusted * V_0 / self.crystals_per_cluster[i_cluster]
+                new_radius = np.cbrt(3.0*v_per_crystal/(4.0*np.pi))
+                self.radius[i_cluster] = new_radius
+                dn_dlnr = self.crystals_per_cluster[i_cluster]/(mu_upper-mu_lower)
+                if dn_dlnr > max_density:
+                    mode_r = [np.exp(mu_lower),new_radius,np.exp(mu_upper)]
+                    max_density = dn_dlnr
+            print(f'Max r/r/r: {mode_r[0]*1.0e6:12.4f}/{mode_r[1]*1.0e6:12.4f}/{mode_r[2]*1.0e6:12.4f}')
 
     @staticmethod
     def compute_water_change(grid,old_cluster_mass,water_uptake,y_idx,x_idx):
