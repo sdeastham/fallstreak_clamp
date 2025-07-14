@@ -640,6 +640,8 @@ class aerosol:
         
         #starting_step_min=10.0
         starting_step_min=np.inf
+        #starting_step_min=0.1
+
         solution = sci_int.solve_ivp(rhs,[0,dt],y,method=self.ode_solver,first_step=min(starting_step_min,dt),**solver_args)
         y_updated = solution['y'][:,-1]
         
@@ -882,9 +884,14 @@ class aerosol:
         p_cells = met.p_mid_2D.ravel()[idx_1d_unique] # hPa
         e_sat_cells = 0.01 * met.p_sat_ice[y_idx] # Only varies with altitude; is in Pa, not hPa so convert
         rhi_cells = met.relative_humidity_ice.flat[idx_1d_unique] # Fraction
+
+        # Force the cells down to just over 100% RHi. Using 100.1% instead of 100% helps to prevent
+        # machine precision issues where the RHi seen by particles might be just _below_ 100%, resulting
+        # in premature evaporation immediately after initialization.
+        rhi_final = np.minimum(rhi_cells,1.0 + 1.0e-6)
         
         # y is expressed in kg of water to facilitate the conservation equation
-        cell_residual_mass = np.sum(met.h2o_mass.flat[idx_1d_unique] * (rhi_cells - 1.0))
+        cell_residual_mass = np.sum(met.h2o_mass.flat[idx_1d_unique] * (rhi_cells - rhi_final))
         cluster_total_mass = np.sum(cluster_mass)
 
         # Total mass of each cluster - assign constant mass per crystal
@@ -899,7 +906,7 @@ class aerosol:
         self.radius = np.cbrt((new_cluster_mass/self.crystals_per_cluster)/self._mass_factor)
 
         # Set all affected cells to 100% relative humidity w.r.t. ice
-        met.h2o_molec_density.ravel()[idx_1d_unique] = met.air_molec_density[y_idx] * e_sat_cells / p_cells
+        met.h2o_molec_density.ravel()[idx_1d_unique] = rhi_final * met.air_molec_density[y_idx] * e_sat_cells / p_cells
         
         # Force recomputation of RHi on next request
         met.reset_rhi()
