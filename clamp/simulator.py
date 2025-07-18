@@ -9,6 +9,7 @@ from clamp.aerosol import aerosol
 from clamp.grid import grid_obj
 from clamp.history import history_data_obj
 from clamp.contrail_properties import contrail_init
+from clamp.met_arbitrary import met_obj, generate_layer
 
 from warnings import warn
 from time import time
@@ -102,15 +103,11 @@ def merge(a: dict, b: dict, path=[], clobber=False):
 class simulator_obj:
     def __init__(self,grid_opts,met_opts,aerosol_opts,rng_seed=None,dt_default: float=60.0,
                  share_initial_water=True,init_lognormal: bool=True,lognorm_standard_deviation: float=1.5,
-                 store_point_timeseries: bool=False, met_type: str='layer', nx_max: int=300,
+                 store_point_timeseries: bool=False, met_type: str='arbitrary', nx_max: int=300,
                  gridded_vars = ['iwc','rhi'],check_rhi=False,segment_length=1000.0,
                  vortex_loss_fraction: float=0.0,
                  force_garbage_collection: bool=False):
-        if met_type == 'layer':
-            from clamp.met import met_obj
-        elif met_type == 'arbitrary':
-            from clamp.met_arbitrary import met_obj
-        else:
+        if met_type != 'arbitrary':
             raise ValueError('Met type not recognized')
         
         # Need this to establish the aerosol population
@@ -377,6 +374,8 @@ class simulator_obj:
         ei_h2o          = flight_opts['ei_h2o']
         efficiency      = flight_opts['efficiency']
 
+        brunt_vaisala = simulator_config['met']['brunt_vaisala'] if 'brunt_vaisala' in simulator_config['met'] else 0.0115
+
         # Override soot EI if too low (optional). Teoh et al. (2022) uses 10^13 particles per kg fuel
         # DOI: 10.1021/acs.est.2c05781
         total_particle_ei = max(flight_opts['soot_ei'],epm_opts['minimum_particle_ei'])
@@ -385,17 +384,40 @@ class simulator_obj:
         fuel_water = ei_h2o * fuel_rate / flight_velocity
 
         # Retrieve local conditions
-        met_type = simulator_config['met']['met_type']
-        if met_type == 'layer':
+        convert_from_layer = simulator_config['met']['met_type'] == 'layer'
+        if convert_from_layer:
             local_rhi = met_opts['layer_rhi']
             local_temperature = met_opts['reference_temperature']
-        elif met_type == 'arbitrary':
+        else:
             # This loads all the data into the config object
             simulator_obj.read_arbitrary_met(simulator_config['met'])
             # Flip fields so that pressure is INCREASING - otherwise interpolation fails
             local_rhi = np.interp(p_flight,np.flip(met_opts['p_met']),np.flip(met_opts['rhi_met'])) # RHi at emission point
             local_temperature = np.interp(p_flight,np.flip(met_opts['p_met']),np.flip(met_opts['T_met'])) # Temperature at emission point
         
+        if convert_from_layer:
+            layer_met = simulator_config['met']['arguments']
+            lapse_rate = layer_met['lapse_rate']
+            p_layer_base = atm_physics.dz_to_p(lapse_rate*1.0e-3,local_temperature,p_flight,-1.0 * layer_met['layer_depth'])
+            layer_args = {'p_flight': p_flight,
+                          'T_flight': local_temperature,
+                          'p_layer_base': p_layer_base,
+                          'layer_rhi': local_rhi,
+                          'shear': layer_met['shear'] * 1000.0,
+                          'lapse_rate': lapse_rate,
+                          'subsat_rhi': layer_met['subsat_rhi'],
+                          'brunt_vaisala': brunt_vaisala,
+                          'updraft_cm_s': layer_met['updraft_cm_s'],
+                          }
+            simulator_config['met'] = generate_layer(**layer_args)
+            met_data = simulator_config['met']['data']
+            met_opts = simulator_config['met']['arguments']
+            # Assign data used in initializing the met object
+            met_opts['p_met'] = met_data['pressure']
+            met_opts['T_met'] = met_data['temperature'][0,:]
+            met_opts['rhi_met'] = met_data['rhi'][0,:]
+            met_opts['shear_met'] = met_data['shear'][0,:]
+
         # Calculate the Schmidt-Appleman temperature as described in Bräuer et al. (2021)
         # DOI: 10.1029/2020GL092166
         LHV = flight_opts['lower_heating_value'] if 'lower_heating_value' in flight_opts else 43.2e6 # J/kg - default is for kerosene
@@ -426,7 +448,6 @@ class simulator_obj:
         
         # Use Lottermoser and Unterstrasser (2025) to determine the contrail dimensions and 
         # vortex sinking crystal losses
-        brunt_vaisala = simulator_config['met']['brunt_vaisala'] if 'brunt_vaisala' in simulator_config['met'] else 0.0115
         f_survival, contrail_height, contrail_width = contrail_init(wingspan=wing_span, fuel_kg_s=fuel_rate,
                                                                     flight_speed=flight_velocity, temperature=local_temperature,
                                                                     rh_ice=local_rhi*100.0, EI_ice_eff=activated_particle_ei,
@@ -439,7 +460,6 @@ class simulator_obj:
                 print('SAC satisfied, but contrail did not survive vortex sinking.')
             return None
         
-        
         # Add fuel water and recompute r_init
         m_init = ((4.0/3.0) * np.pi * 997.0 * r_init * r_init * r_init) + (fuel_water/n_crystals)
         r_init_modified = np.cbrt(3.0*m_init/(4.0*np.pi*997.0))
@@ -449,7 +469,7 @@ class simulator_obj:
         grid_opts = {'dx': simulator_config['grid']['dx'], 'dy': simulator_config['grid']['dy'],
                      'x_range': x_range, 'y_range': y_range}
         
-        instance = cls(grid_opts=grid_opts,aerosol_opts=aerosol_opts,met_type=met_type,
+        instance = cls(grid_opts=grid_opts,aerosol_opts=aerosol_opts,met_type='arbitrary',
                        met_opts=met_opts | {'p_flight': p_flight}, vortex_loss_fraction=f_survival, **simulator_config['simulator'])
         return instance
     

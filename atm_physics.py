@@ -146,3 +146,16 @@ def hydrostatic_delta_z(lapse,T,p_ref,p_targ):
         return -1.0*T*__hydro_const*np.log(p_ref/p_targ)
     else:
         return (T/lapse)*(1.0 - np.power(p_ref/p_targ,lapse*__hydro_const))
+
+def dz_to_p(lapse,T_ref,p_ref,dz):
+    # Lapse: dT/dz, -ve means decreasing with increasing altitude
+    # T_ref: reference temperature, Kelvin
+    # p_ref: reference pressure, units unimportant
+    # dz: distance above the reference pressure, meters
+    # returns pressure at dz meters above p_ref in the same units as p_ref
+    if np.abs(lapse) < 1.0e-10:
+        return p_ref * np.exp(-1.0 * g0 * molar_mass_air * dz / (R_universal * T_ref))
+    else:
+        return p_ref * np.power(1.0 + (lapse * dz / T_ref),
+                                        -1.0 * molar_mass_air * g0 /
+                                        (R_universal * lapse))

@@ -10,7 +10,8 @@ from datetime import datetime, timedelta
 class met_obj:
     # Assume we are being given a vertical profile, with quantities defined at a series of pressures
     def __init__(self,grid: grid_obj,p_flight,p_met,T_met,rhi_met,shear_met=None,wind_met=None,
-                 updraft_cm_s=0.0, t_init: datetime=None, horizontal_eddy_diffusivity: float=10.0):
+                 updraft_cm_s=0.0, t_init: datetime=None, horizontal_eddy_diffusivity: float=10.0,
+                 latitude: float=60.0, brunt_vaisala_frequency: float=0.015, apply_gravity_waves: bool=True):
         
         # Allocate an altitude to each met data point
         self.p_ref = p_flight # hPa
@@ -26,9 +27,25 @@ class met_obj:
             t_init = datetime(2019,1,1,0,0,0)
         self.t_init = t_init
         self.t_current = t_init
-    
+
+        # Parameterize the effect of gravity waves?
+        # This is implemented as a temperature offset which is only
+        # used during the "aerosol growth" step.
+        self.apply_gravity_waves = apply_gravity_waves
+        self.T_offset = 0.0
+        if apply_gravity_waves:
+            # Initialize underlying representation
+            self.update_gravity_waves = self.stochastic_gw_forcing
+        else:
+            self.update_gravity_waves = lambda *args: None
+        
+        # Initialize the temperature offset
+        self.last_gw_update = t_init
+        self.update_gravity_waves(t_init)
+
     @property
     def name(self):
+        # Used for storage of configuration data
         return 'met'
     
     @property
@@ -38,6 +55,17 @@ class met_obj:
         config = {'met_type': 'arbitrary'}
         return config
     
+    def adjusted_temperature_sample(self,y):
+        return self.temperature_sample(y) + self.T_offset
+
+    def stochastic_gw_forcing(self, t: datetime):
+        # Kärcher and Podglajen (2019) stochastic representation
+        # https://doi.org/10.1029/2019JD030680
+        time_passed = t - self.last_gw_update
+        fluctuation_magnitude = 0.0
+        self.T_offset = fluctuation_magnitude * (2.0 * (np.random.rand() - 0.5))
+        self.last_gw_update = t
+
     def update_time(self,dt: float):
         self.t_current += timedelta(seconds=dt)
     

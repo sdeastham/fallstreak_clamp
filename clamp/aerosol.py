@@ -565,9 +565,12 @@ class aerosol:
         x_idx = idx_1d_unique - (grid.nx * y_idx)
         y_cells = grid.y_mid[y_idx]
         p_cells = met.p_mid_2D.ravel()[idx_1d_unique] # hPa
-        T_cells = met.temperature_sample(y_cells) # K
-        e_sat_cells = 0.01 * met.p_sat_ice[y_idx] # Only varies with altitude; is in Pa, not hPa so convert
-        rhi_cells = met.relative_humidity_ice.flat[idx_1d_unique] # Fraction
+        T_cells = met.adjusted_temperature_sample(y_cells) # K
+        if met.apply_gravity_waves:
+            e_sat_cells = 0.01 * atm_physics.p_sat_ice(T_cells)
+        else:
+            e_sat_cells = 0.01 * met.p_sat_ice[y_idx] # Only varies with altitude; is in Pa, not hPa so convert
+            #rhi_cells = met.relative_humidity_ice.flat[idx_1d_unique] # Fraction - not used
         
         # Calculate the unchanged prefactors which can be reused for every re-evaluation
         growth_prefactor, a_k = self.calc_growth_rate_prefactors(p_cells,T_cells,e_sat_cells,self.kelvin_effect,alpha=0.5) # f_j, Mx1
