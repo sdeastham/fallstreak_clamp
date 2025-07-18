@@ -5,7 +5,7 @@ simulator:
   init_lognormal: true
   # Equivalent to a width parameter of 3 (Unterstrasser and Sölch, 2010)
   lognorm_standard_deviation: 2.85
-  dt_default: 1200
+  dt_default: 600
   nx_max: 300
   gridded_vars: []
   segment_length: 1000.0
@@ -24,14 +24,14 @@ aerosol:
   allow_settling: true
   allow_negative_values: false
   yx_scaling: 5.0
-  ode_atol: 2.7250047534348567e-05
-  ode_rtol: 0.000881685438279889
+  ode_atol: 2.725e-05
+  ode_rtol: 0.0009
   ode_max_step:
   ode_modifiers: []
   ode_solver: RK45
   assignment_approach: 2
   habit: droxtal
   velocity_calculation: 0
-  n_clusters: 1900
+  n_clusters: 2000
   mesh_init: false
   y_boundary: -.inf

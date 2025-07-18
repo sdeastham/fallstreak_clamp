@@ -30,7 +30,7 @@ aerosol:
   assignment_approach: 2
   habit: droxtal
   velocity_calculation: 0
-  n_clusters: 1000
+  n_clusters: 2000
   mesh_init: false
   y_boundary: -.inf
 
