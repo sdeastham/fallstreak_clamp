@@ -456,7 +456,7 @@ class simulator_obj:
     def __repr__(self):
         return str(self.config)
 
-    def advance(self,dt=None,subcycle=True,extension_factor=5.0):
+    def advance(self,dt=None,subcycle=True,extension_factor=1.0):
         if self.force_garbage_collection:
             # Warning - incurs overhead! Useful however if on a system where
             # garbage collection is not triggered by OOM events
@@ -703,7 +703,7 @@ class simulator_obj:
         self.met.stored_dt = None
         self.met.reset_rhi()
 
-    def check_grid(self,x_buffer=5.0e3,extension_factor=5,
+    def check_grid(self,x_buffer=5.0e3,extension_factor=1,
                    base_buffer=250.0,ceil_buffer=100.0):
         # x_buffer: minimum distance between the grid edge and the contrail
         # extension_factor: multiple on x_buffer for the grid extension
