@@ -807,7 +807,7 @@ class simulator_obj:
             if expand_right:
                 x_range[1] += x_buffer_rounded
             elif shrink_right:
-                x_range[1] = dx*np.ceil((x_max + x_buffer)/dx)
+                x_range[1] = xe[0] + dx*np.ceil((x_max + x_buffer - xe[0])/dx)
                 nx_copy = int((x_range[1] - xe[0])/dx)
             if expand_left:
                 x_range[0] -= x_buffer_rounded
