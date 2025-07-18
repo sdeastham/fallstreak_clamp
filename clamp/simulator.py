@@ -484,7 +484,12 @@ class simulator_obj:
                     dt_sub = dt
                 
                 self.aerosol.settle(self.met,dt_sub,recompute_v=False)
-                self.check_grid(extension_factor=extension_factor)
+                # What is the furthest that a cluster could advect in one time step?
+                max_displacement = self.met.grid.dx * np.ceil(dt*np.max(np.abs(self.met.wind_sample(self.aerosol.y)))/self.met.grid.dx)
+                # If the wind speed increases monotonically with depth, this can be simplified as follows:
+                #max_displacement = self.met.grid.dx * np.ceil(np.abs(dt*self.met.wind_sample(np.min(self.aerosol.y)))/self.met.grid.dx)
+                #print(f'MAX DISPLACEMENT: {max_displacement/1000.0:.2f} km')
+                self.check_grid(x_buffer=max(5.0e3,max_displacement),extension_factor=extension_factor)
                 
                 # Force recomputation of triangulation
                 self.aerosol.clear()
@@ -494,6 +499,7 @@ class simulator_obj:
             # Horizontal advection (aerosol and water move together)
             # Includes diffusion
             self.aerosol.advect(self.met,dt)
+
             if np.abs(self.segment_stretch_rate) > 0.0:
                 # By what factor has the segment length changed?
                 stretch_factor = (self.segment_stretch_rate * dt / self.segment_length) + 1.0
@@ -797,9 +803,6 @@ class simulator_obj:
             n_new = int(np.ceil(extension_factor*x_buffer/dx))
             x_buffer_rounded = dx * n_new
             old_nx = self.met.grid.nx
-            # Which columns should be copied from the old field?
-            old_left = 0
-            old_right = old_nx
             # What columns should they be copied to?
             left_offset_from = 0
             left_offset_to = 0
@@ -818,11 +821,9 @@ class simulator_obj:
                 x_range[0] = xe[0] + dx*n_lost
                 left_offset_from = n_lost
                 nx_copy -= n_lost
-            xe_old = xe.copy()
             self.met.grid.update_x(x_range,dx,force_2d=True)
             new_nx = self.met.grid.nx
             h2o_new = np.tile(self.met.h2o_1D_initial[:,None],(1,new_nx))
-            xe_new = self.met.grid.x_edge.copy()
             h2o_new[:,left_offset_to:left_offset_to+nx_copy] = h2o_old.copy()[:,left_offset_from:left_offset_from+nx_copy]
             self.met.h2o_molec_density = h2o_new.copy()
             # Regenerate the "background" H2O field
