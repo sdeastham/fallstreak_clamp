@@ -3,7 +3,7 @@ import os
 import atm_physics
 from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
 from clamp.aerosol import aerosol
-from clamp.met import met_obj
+from clamp.met_arbitrary import met_obj
 from clamp.grid import grid_obj
 
 class history_data_obj:
@@ -20,7 +20,7 @@ class history_data_obj:
         self.vars_0d = [] # Scalar - e.g. time
         self.vars_p = [] # Variables with a size of N (points)
         
-        self.vars_0d += ['t','n_total','mass','area','segment_length']
+        self.vars_0d += ['t','n_total','mass','area','segment_length','temperature_offset']
         # Only store grid data if we want to store gridded output
         if gridded_vars is not None and len(gridded_vars) > 0:
             self.vars_1d += ['x_edge','y_edge']
@@ -172,6 +172,7 @@ class history_data_obj:
         self.n_total[i] = np.sum(aerosol_pop.crystals_per_cluster) # #/m
         self.area[i] = aerosol_pop.surface_area_total # m2
         self.segment_length[i] = segment_length
+        self.temperature_offset[i] = met.T_offset # K
 
         grid = met.grid
         # Variable-size 1D variables

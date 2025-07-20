@@ -128,7 +128,7 @@ class simulator_obj:
         self.init_lognormal = init_lognormal and (lognorm_standard_deviation > 1.0)
         
         grid = grid_obj(**grid_opts)
-        met = met_obj(grid,**met_opts)
+        met = met_obj(grid,**met_opts,rng=self.rng)
         aerosol_pop = aerosol(**aerosol_opts,rng=self.rng)
         
         if not self.init_lognormal:
@@ -408,7 +408,8 @@ class simulator_obj:
                           'subsat_rhi': layer_met['subsat_rhi'],
                           'brunt_vaisala': brunt_vaisala,
                           'updraft_cm_s': layer_met['updraft_cm_s'],
-                          }
+                        }
+            old_met = copy.deepcopy(simulator_config['met'])
             simulator_config['met'] = generate_layer(**layer_args)
             met_data = simulator_config['met']['data']
             met_opts = simulator_config['met']['arguments']
@@ -417,6 +418,11 @@ class simulator_obj:
             met_opts['T_met'] = met_data['temperature'][0,:]
             met_opts['rhi_met'] = met_data['rhi'][0,:]
             met_opts['shear_met'] = met_data['shear'][0,:]
+            # Copy in the old parameters
+            for key in ['apply_gravity_waves','gw_mean_fluctuation','latitude']:
+                if key in old_met['arguments']:
+                    met_opts[key] = old_met['arguments'][key]
+            simulator_config['met']['brunt_vaisala'] = brunt_vaisala
 
         # Calculate the Schmidt-Appleman temperature as described in Bräuer et al. (2021)
         # DOI: 10.1029/2020GL092166
@@ -658,11 +664,11 @@ class simulator_obj:
             pbar = tqdm(total=int(n_seconds),disable=not verbose, unit='sim s')
         while self.t < run_end:
             t_prev = self.t
-            self.met.update_time(self.t)
             self.advance()
             if self.t >= self.next_store:
                 self.history.store(self.t,self.aerosol,self.met,self.segment_length)
                 self.next_store += dt_store
+            self.met.advance(self.t-t_prev)
             pbar.update(int(self.t-t_prev))
             # Check for possible end conditions
             if self.aerosol.n_clusters == 0:

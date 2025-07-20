@@ -6,13 +6,20 @@ from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, av
 from clamp.grid import grid_obj
 import atmos_isa_mini as isa # International Standard Atmosphere
 from datetime import datetime, timedelta
+import scipy.stats
 
 class met_obj:
     # Assume we are being given a vertical profile, with quantities defined at a series of pressures
     def __init__(self,grid: grid_obj,p_flight,p_met,T_met,rhi_met,shear_met=None,wind_met=None,
                  updraft_cm_s=0.0, t_init: datetime=None, horizontal_eddy_diffusivity: float=10.0,
-                 latitude: float=60.0, brunt_vaisala_frequency: float=0.015, apply_gravity_waves: bool=True):
+                 latitude: float=60.0, brunt_vaisala_frequency: float=0.015, apply_gravity_waves: bool=True,
+                 gw_mean_fluctuation: float=0.1, rng=None):
         
+        if isinstance(rng,int) or rng is None:
+            self.rng = np.random.default_rng(rng)
+        else:
+            self.rng = rng
+
         # Allocate an altitude to each met data point
         self.p_ref = p_flight # hPa
         self.altitude_ref = isa.pressure_to_altitude([p_flight*100.0])[0]
@@ -35,13 +42,21 @@ class met_obj:
         self.T_offset = 0.0
         if apply_gravity_waves:
             # Initialize underlying representation
-            self.update_gravity_waves = self.stochastic_gw_forcing
+            self.gw_temperature_tendency = 0.0
+            self.gw_autocorrelation_time = 1.0 / brunt_vaisala_frequency
+            # Earth's rotational speed is 7.29e-5 rad/s
+            self.coriolis_frequency = 2.0 * 7.2921e-5 * np.sin(latitude * np.pi / 180.0)
+            self.gw_mean_fluctuation = gw_mean_fluctuation
+            self.gw_forcing_function = self.stochastic_gw_forcing
+            self.gw_source = lambda: scipy.stats.laplace.rvs(0.0,self.gw_mean_fluctuation,random_state=self.rng)
+            self.fluctuation_magnitude = None
         else:
-            self.update_gravity_waves = lambda *args: None
+            self.gw_forcing_function = lambda *args: None
         
         # Initialize the temperature offset
         self.last_gw_update = t_init
-        self.update_gravity_waves(t_init)
+        self.last_gw_draw = t_init
+        self.gw_forcing_function(t_init)
 
     @property
     def name(self):
@@ -61,14 +76,23 @@ class met_obj:
     def stochastic_gw_forcing(self, t: datetime):
         # Kärcher and Podglajen (2019) stochastic representation
         # https://doi.org/10.1029/2019JD030680
-        time_passed = t - self.last_gw_update
-        fluctuation_magnitude = 0.0
-        self.T_offset = fluctuation_magnitude * (2.0 * (np.random.rand() - 0.5))
-        self.last_gw_update = t
+        dt_seconds = self.gw_autocorrelation_time
+        dt = timedelta(seconds=dt_seconds)
+        while (self.last_gw_update + dt) < t:
+            self.fluctuation_magnitude = self.gw_source()
+            tendency = (self.coriolis_frequency * self.T_offset + 10.0e-3 * self.fluctuation_magnitude)/(1.0 + self.coriolis_frequency*dt_seconds)
+            T_update = -1.0 * dt_seconds * tendency
+            self.T_offset += T_update
+            self.last_gw_update += dt
+        #print(f'\n {self.gw_mean_fluctuation:.2f} ms-1/{self.coriolis_frequency:.5f} rad s-1/{self.T_offset:.2f} K')
 
     def update_time(self,dt: float):
         self.t_current += timedelta(seconds=dt)
     
+    def advance(self,dt: float):
+        self.update_time(dt)
+        self.gw_forcing_function(self.t_current)
+
     def set_profiles(self,p_met=None,T_met=None,rhi_met=None,shear_met=None,wind_met=None,updraft_cm_s=0.0,first_call=False):
         # Set vertical profiles for meteorological data - the boundary condition
         
