@@ -10,6 +10,9 @@ met:
     shear: 0.006
     updraft_cm_s: 0.0
     horizontal_eddy_diffusivity: 10.0
+    latitude: 60.0
+    apply_gravity_waves: true
+    gw_mean_fluctuation: 0.1
 flight:
   soot_ei: 2.8e14
   p_flight: 238.5
