@@ -336,9 +336,9 @@ class aerosol:
         #       supersaturation (e.g. 0.1 for RHi=110%), the result is
         #       the crystal growth rate in kg/s (per crystal).
         #    2. Critical radius (a_k) in meters for the Kelvin effect.
-        #       To apply the Kelving effect, add 1 - exp(a_k/radius) 
+        #       To apply the Kelvin effect, add 1 - exp(a_k/radius) 
         #       to the supersaturation before calculating the growth
-        #       rate.
+        #       rate (see e.g. Llewellen et al., 2014)
         T_C = T-273.15
         # Thermal conductivity of air, W/m/K
         K = 2.4058e-2 * (1.0 + 0.00317*T_C - 2.1e-6*T_C*T_C)
