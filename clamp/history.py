@@ -313,7 +313,7 @@ class history_data_obj:
             clim_min = 0
             data = self.iwc_grid
             mult = 1.0e6 # kg/m3 -> mg/m3 (1.0e-3 for g/cm3)
-            label = 'IWC, g/cm$^3$'
+            label = 'IWC, mg/m$^3$'
         elif quantity.lower() == 'rhi':
             clim_min = 90
             data = self.rhi_grid
