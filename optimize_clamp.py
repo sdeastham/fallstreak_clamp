@@ -33,6 +33,7 @@ master_seed = 105161
 simulator_options = {   'rng_seed': master_seed,
                         'share_initial_water': True,
                         'init_lognormal': True,
+                        'lognorm_standard_deviation': 2.85,
                         'gridded_vars': [],
                         'segment_length': 1000.0,
                         'store_point_timeseries': False,
@@ -48,16 +49,25 @@ aerosol_options = { 'allow_settling': True,
                     'habit': 'droxtal',
                     'velocity_calculation': 0,
                     'mesh_init': False,
-                    'y_boundary': -np.inf}
+                    'y_boundary': -np.inf,
+                    'use_kelvin_effect': False,}
 met_options = {'met_type': 'layer',
                'brunt_vaisala': 0.0115,
                'arguments': {   'lapse_rate': -8.14,
-                             }}
+                                'latitude': 60.0,
+                                'apply_gravity_waves': True,
+                                'gw_mean_fluctuation': 0.05,
+                                'horizontal_eddy_diffusivity': 10.0}}
 flight_options = {'p_flight': 238.5,
                   'flight_velocity': 250.0,
                   'fuel_rate': 3.0,
                   'wing_span': 60.9,
-                  'ei_h2o': 1.25}
+                  'ei_h2o': 1.25,
+                  'efficiency': 0.3,}
+
+epm_options = {'check_sac': True,
+               'early_plume': 'brauer_2021',
+               'minimum_particle_ei': 1e13}
 
 #print(contrail_options)
 #flight_options = copy.deepcopy(contrail_options['flight'])
@@ -176,13 +186,19 @@ option_sim_params = {'layer_depth': {'type': 'uniform',
                                       'step': None,
                                       'reference': 0.0,
                                       'dtype': float},
+                     'gw_mean_fluctuation': {'type': 'uniform',
+                                             'sublist': 'met',
+                                             'range': [0,0.15],
+                                             'step': 0.01,
+                                             'reference': 0.0,
+                                             'dtype': float}
                      }
 
 # Generate a configuration which has everything we do NOT intend to modify
 default_opts = {}
-for sublist_name, sublist in zip(['simulator','grid','aerosol','met','flight'],
+for sublist_name, sublist in zip(['simulator','grid','aerosol','met','flight','early_plume'],
                                  [simulator_options,grid_options,aerosol_options,
-                                  met_options,flight_options]):
+                                  met_options,flight_options,epm_options]):
     default_opts[sublist_name] = copy.deepcopy(sublist)
 
 # Functions
