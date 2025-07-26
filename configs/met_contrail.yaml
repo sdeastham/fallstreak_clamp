@@ -1,0 +1,18 @@
+met:
+  met_type: arbitrary
+  brunt_vaisala: 0.0115
+  filepath: sample_met.nc
+  # These are arguments passed directly to the met object constructor
+  arguments:
+    horizontal_eddy_diffusivity: 10.0
+    latitude: 60.0
+    apply_gravity_waves: true
+    gw_mean_fluctuation: 0.1
+flight:
+  soot_ei: 2.8e14
+  p_flight: 238.5
+  flight_velocity: 250.0
+  fuel_rate: 3.0
+  wing_span: 60.9
+  ei_h2o: 1.25
+  efficiency: 0.3

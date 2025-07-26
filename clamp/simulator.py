@@ -120,6 +120,10 @@ class simulator_obj:
         if met_type != 'arbitrary':
             raise ValueError('Met type not recognized')
         
+        # Did not survive vortex sinking
+        if vortex_loss_fraction >= 1.0:
+            raise ValueError('Simulator initialized with 100% vortex losses.')
+
         # Need this to establish the aerosol population
         if isinstance(rng_seed,int) or rng_seed is None:
             self.rng = np.random.default_rng(rng_seed)
@@ -486,7 +490,7 @@ class simulator_obj:
                      'x_range': x_range, 'y_range': y_range}
         
         instance = cls(grid_opts=grid_opts,aerosol_opts=aerosol_opts,met_type='arbitrary',
-                       met_opts=met_opts | {'p_flight': p_flight}, vortex_loss_fraction=f_survival, **simulator_config['simulator'])
+                       met_opts=met_opts | {'p_flight': p_flight}, vortex_loss_fraction=1.0-f_survival, **simulator_config['simulator'])
         return instance
     
     def __repr__(self):
