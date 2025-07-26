@@ -57,6 +57,7 @@ except:
 
 def read_netcdf(filename,apcemm_shape=True,omega_var='w'):
     import xarray as xr
+    from datetime import datetime, timedelta
     with xr.open_dataset(filename) as ds:
         p_met = ds['pressure'].values.astype(np.double) # hPa
         temperature_met = ds['temperature'].values # K
@@ -64,7 +65,16 @@ def read_netcdf(filename,apcemm_shape=True,omega_var='w'):
         omega_met = ds[omega_var].values # Pa/s
         rhi_met = ds['relative_humidity_ice'].values / 100.0 # convert % to fraction
         if 'time' in ds.variables:
-            t_met = ds['time'].values * 3600.0
+            if np.issubdtype(ds['time'],np.datetime64):
+                t0 = ds['time'][0]
+                one_second = np.timedelta64(1,'s')
+                t_met = np.array([(x - t0)/one_second for x in ds['time'].values])
+            elif isinstance(ds['time'][0],datetime):
+                t0 = ds['time'].values[0]
+                t_met = np.array([(x - t0).total_seconds() for x in ds['time'].values])
+            else:
+                t_met = ds['time'].values * 3600.0
+                t_met -= t_met[0]
         else:
             if apcemm_shape:
                 t_met = np.arange(rhi_met.shape[-1])
