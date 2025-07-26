@@ -124,13 +124,18 @@ class simulator_obj:
         if vortex_loss_fraction >= 1.0:
             raise ValueError('Simulator initialized with 100% vortex losses.')
 
-        # Need this to establish the aerosol population
+        # Multiple RNGs used. The seed is actually a sequence seed
         if isinstance(rng_seed,int) or rng_seed is None:
-            self.rng = np.random.default_rng(rng_seed)
-            self.rng_seed = rng_seed 
+            self.rng_seed = rng_seed
+            seed_sequence = np.random.SeedSequence(rng_seed)
+            seed_list = seed_sequence.spawn(2)
+            self.met_rng = np.random.default_rng(seed_list[0])
+            self.aerosol_rng = np.random.default_rng(seed_list[1])
         elif isinstance(rng_seed,np.random.Generator):
             # Undocumented - can pass an rng directly to the simulator
-            self.rng = rng_seed
+            # Not advisable! Means that met and aerosol both draw from the same RNG
+            self.aerosol_rng = rng_seed
+            self.met_rng = rng_seed
             self.rng_seed = None
         else:
             raise ValueError('Invalid RNG seed provided.')
@@ -142,8 +147,8 @@ class simulator_obj:
         self.init_lognormal = init_lognormal and (lognorm_standard_deviation > 1.0)
         
         grid = grid_obj(**grid_opts)
-        met = met_obj(grid,**met_opts,rng=self.rng)
-        aerosol_pop = aerosol(**aerosol_opts,rng=self.rng)
+        met = met_obj(grid,**met_opts,rng=self.met_rng)
+        aerosol_pop = aerosol(**aerosol_opts,rng=self.aerosol_rng)
         
         if not self.init_lognormal:
             # Apply vortex losses before equilibrium growth. If
