@@ -15,7 +15,7 @@ sparse_aerosol=True
 # Explicitly simulate crystal clusters
 class aerosol:
     def __init__(self,n_crystals=int(1e9),plume_width=60,plume_depth=500,n_clusters=1e3,r_init=1.0e-9,
-                 y_boundary=-np.inf,rng=None,use_kelvin_effect=False,allow_settling=True,mesh_init=False,
+                 y_boundary=-np.inf,rng=None,kelvin_effect=False,allow_settling=True,mesh_init=False,
                  n_clusters_max=1e5,habit='droxtal',ode_solver='RK23',ode_atol=None,ode_rtol=None,
                  ode_max_step=None,assignment_approach: int=2,yx_scaling: float=5.0,
                  **kwargs):
@@ -93,7 +93,7 @@ class aerosol:
         self.n_clusters_initial = n_clusters_init_int
         self.x_init = self.x.copy()
         self.y_init = self.y.copy()
-        self.kelvin_effect = use_kelvin_effect
+        self.kelvin_effect = kelvin_effect
         self.share_saturation = True
         
         # Indices indicating which velocity calculation to use
@@ -137,7 +137,7 @@ class aerosol:
         config = {}
         for key in ['allow_settling','allow_negative_values','yx_scaling','ode_atol','ode_rtol',
                     'ode_max_step','ode_modifiers','ode_solver','assignment_approach','habit',
-                    'velocity_calculation','n_clusters','mesh_init','y_boundary']:
+                    'velocity_calculation','n_clusters','mesh_init','y_boundary','kelvin_effect']:
             config[key] = getattr(self,key)
         return config
     
