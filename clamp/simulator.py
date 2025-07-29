@@ -108,6 +108,69 @@ def merge(a: dict, b: dict, path=[], clobber=False):
             a[key] = b[key]
     return a
 
+class early_plume_obj():
+    def __init__(self, model: str, minimum_particle_ei: float=0.0, check_SAC: bool=True, verbose: bool=False):
+        self.model = model.lower()
+        self.check_SAC = check_SAC
+        self.minimum_particle_ei = minimum_particle_ei
+        self.verbose = verbose
+    @property
+    def name(self):
+        return 'early_plume'
+    @property
+    def config(self):
+        '''Returns configuration data necessary to rebuild the object.
+        '''
+        return {'model': self.model,
+                'minimum_particle_ei': self.minimum_particle_ei,
+                'check_SAC': self.check_SAC}
+    
+    def run_EPM(self, initial_particle_ei: float, local_rhi: float, local_temperature: float, efficiency: float, p_flight: float, ei_h2o: float = 1.32,
+                LHV: float = 43.2e6):
+        '''Calculates the number of surviving ice crystals after the jet phase
+        initial_particle_ei -- number of soot particles per kg fuel, #/kg
+        local_rhi -- RH with respect to ice, fraction
+        local_temperature -- temperature, Kelvin
+        efficiency -- aircraft overall efficiency
+        p_flight -- pressure at which the flight occurred, hPa
+        ei_h2o -- water vapour emissions index, kg H2O/kg fuel
+        LHV -- fuel lower heating value, J/kg
+        '''
+        dT_SAC = self.calc_SAC(local_rhi,local_temperature,efficiency,p_flight,ei_h2o,LHV)
+        if self.check_SAC and dT_SAC > 0.0:
+            if self.verbose:
+                schmidt_appleman_temperature = local_temperature + dT_SAC
+                print(f'Schmidt-Appleman criterion not met: ambient temperature > SAC temperature ({local_temperature:.2f} > {schmidt_appleman_temperature:.2f} K)')
+            return 0.0
+        
+        # Override soot EI if too low (optional). Teoh et al. (2022) uses 10^13 particles per kg fuel
+        # DOI: 10.1021/acs.est.2c05781
+        floored_particle_ei = max(initial_particle_ei,self.minimum_particle_ei)
+
+        # Model the jet phase
+        epm_choice = self.model
+        if epm_choice == 'brauer_2021':
+            # Activation from Bräuer et al. (2021) as implemented in
+            # Eq. 2 of Teoh et al. (2022).
+            # Bräuer et al. (2021): 10.1029/2020GL092166
+            # Teoh et al. (2022)
+            activation_fraction = -0.661 * np.exp(dT_SAC) + 1.0
+            surviving_particle_ei = activation_fraction * floored_particle_ei
+        elif epm_choice == 'fixed':
+            # Use the fraction passed in earlier
+            surviving_particle_ei = floored_particle_ei
+        else:
+            raise ValueError('Invalid choice of early plume model.')
+        
+        return surviving_particle_ei
+        
+    def calc_SAC(self, local_rhi: float, local_temperature: float, efficiency: float, p_flight: float, ei_h2o: float, LHV: float):
+        # Calculate the Schmidt-Appleman temperature as described in Bräuer et al. (2021)
+        # DOI: 10.1029/2020GL092166
+        local_rhl = local_rhi * atm_physics.p_sat_ice(local_temperature) / atm_physics.p_sat_liq(local_temperature)
+        schmidt_appleman_temperature = calculate_critical_temperature(p_flight*100.0,efficiency,local_rhl,ei_h2o,LHV,skip_newton_for_tlm=False)
+        return local_temperature - schmidt_appleman_temperature
+
 # CLAMP
 # Contrail Layer Approximation using Multi-crystal Parcels
 class simulator_obj:
@@ -115,11 +178,18 @@ class simulator_obj:
                  share_initial_water=True,init_lognormal: bool=True,lognorm_standard_deviation: float=1.5,
                  store_point_timeseries: bool=False, met_type: str='arbitrary', nx_max: int=300,
                  gridded_vars = ['iwc','rhi'],check_rhi=False,segment_length=1000.0,
-                 vortex_loss_fraction: float=0.0,
+                 vortex_loss_fraction: float=0.0, early_plume_model: early_plume_obj = None,
                  force_garbage_collection: bool=False):
         if met_type != 'arbitrary':
             raise ValueError('Met type not recognized')
         
+        if early_plume_model is None:
+            early_plume_model = early_plume_obj(model='fixed',minimum_particle_ei=0.0,
+                                                check_SAC=False,verbose=verbose)
+        
+        # Not actually used (yet), but helpful to have a reference to it
+        self.early_plume_model = early_plume_model
+
         # Did not survive vortex sinking
         if vortex_loss_fraction >= 1.0:
             raise ValueError('Simulator initialized with 100% vortex losses.')
@@ -145,6 +215,7 @@ class simulator_obj:
         self.share_initial_water = share_initial_water
         # If SD is 1.0, the population is monodisperse
         self.init_lognormal = init_lognormal and (lognorm_standard_deviation > 1.0)
+        self.lognorm_standard_deviation = lognorm_standard_deviation
         
         grid = grid_obj(**grid_opts)
         met = met_obj(grid,**met_opts,rng=self.met_rng)
@@ -210,8 +281,9 @@ class simulator_obj:
         '''Returns configuration data necessary to rebuild the object.
         '''
         sim_data = {}
-        for var in ['rng_seed','share_initial_water','init_lognormal','dt_default','nx_max','gridded_vars',
-                    'segment_length','store_point_timeseries','force_garbage_collection','check_rhi']:
+        for var in ['rng_seed','share_initial_water','init_lognormal','lognorm_standard_deviation',
+                    'dt_default','nx_max','gridded_vars','segment_length','store_point_timeseries',
+                    'force_garbage_collection','check_rhi']:
             sim_data[var] = getattr(self,var)
         return sim_data
     
@@ -219,7 +291,7 @@ class simulator_obj:
     def full_config(self):
         # Configuration including subcomponents
         config_data = {}
-        for component in [self,self.met.grid,self.aerosol,self.history]:
+        for component in [self,self.met.grid,self.aerosol,self.history,self.early_plume_model]:
             if component is None:
                 continue
             if component.name in config_data.keys():
@@ -378,7 +450,7 @@ class simulator_obj:
     def init_from_config(cls, simulator_config: dict,
                          r_init: float = 1.0e-9, activation_fraction: float=1.0,
                          x_range=[-1500.0,1500.0], y_range=[-1500.0,200.0],
-                         verbose=True):
+                         verbose=False):
         # WARNING: This will mutate the simulator_config object!
         
         # Unpack the options
@@ -394,10 +466,6 @@ class simulator_obj:
         efficiency      = flight_opts['efficiency']
 
         brunt_vaisala = simulator_config['met']['brunt_vaisala'] if 'brunt_vaisala' in simulator_config['met'] else 0.0115
-
-        # Override soot EI if too low (optional). Teoh et al. (2022) uses 10^13 particles per kg fuel
-        # DOI: 10.1021/acs.est.2c05781
-        total_particle_ei = max(flight_opts['soot_ei'],epm_opts['minimum_particle_ei'])
 
         # Fuel rate is kg/s
         fuel_water = ei_h2o * fuel_rate / flight_velocity
@@ -443,33 +511,16 @@ class simulator_obj:
                     met_opts[key] = old_met['arguments'][key]
             simulator_config['met']['brunt_vaisala'] = brunt_vaisala
 
-        # Calculate the Schmidt-Appleman temperature as described in Bräuer et al. (2021)
-        # DOI: 10.1029/2020GL092166
+        # Run the early plume model
         LHV = flight_opts['lower_heating_value'] if 'lower_heating_value' in flight_opts else 43.2e6 # J/kg - default is for kerosene
-        local_rhl = local_rhi * atm_physics.p_sat_ice(local_temperature) / atm_physics.p_sat_liq(local_temperature)
-        schmidt_appleman_temperature = calculate_critical_temperature(p_flight*100.0,efficiency,local_rhl,ei_h2o,LHV,skip_newton_for_tlm=False)
-        dT_SAC = local_temperature - schmidt_appleman_temperature
-
-        if epm_opts['check_sac'] and dT_SAC > 0.0:
-            if verbose:
-                print(f'Schmidt-Appleman criterion not met: T_amb {local_temperature:.2f} > T_SAC {schmidt_appleman_temperature:.2f} K')
+        epm = early_plume_obj(verbose=verbose,**epm_opts)
+        activated_particle_ei = epm.run_EPM(initial_particle_ei=flight_opts['soot_ei'],local_rhi=local_rhi,local_temperature=local_temperature,
+                                            efficiency=efficiency,p_flight=p_flight,ei_h2o=ei_h2o,
+                                            LHV=LHV)
+        
+        # Verify that we actually got some activation
+        if activated_particle_ei <= 0.0:
             return None
-        
-        # Model the early plume phase
-        epm_choice = epm_opts['early_plume'].lower()
-        if epm_choice == 'brauer_2021':
-            # Activation from Bräuer et al. (2021) as implemented in
-            # Eq. 2 of Teoh et al. (2022).
-            # Bräuer et al. (2021): 10.1029/2020GL092166
-            # Teoh et al. (2022)
-            activation_fraction = -0.661 * np.exp(dT_SAC) + 1.0
-        elif epm_choice == 'fixed':
-            # Use the fraction passed in earlier
-            pass
-        else:
-            raise ValueError('Invalid choice of early plume model. Use either fixed or brauer_2021.')
-        
-        activated_particle_ei = total_particle_ei*activation_fraction
         
         # Use Lottermoser and Unterstrasser (2025) to determine the contrail dimensions and 
         # vortex sinking crystal losses
@@ -482,7 +533,7 @@ class simulator_obj:
         if f_survival <= 0.0:
             # Contrail did not survive vortex sinking
             if verbose:
-                print('SAC satisfied, but contrail did not survive vortex sinking.')
+                print('Contrail did not survive vortex sinking.')
             return None
         
         # Add fuel water and recompute r_init
@@ -495,7 +546,8 @@ class simulator_obj:
                      'x_range': x_range, 'y_range': y_range}
         
         instance = cls(grid_opts=grid_opts,aerosol_opts=aerosol_opts,met_type='arbitrary',
-                       met_opts=met_opts | {'p_flight': p_flight}, vortex_loss_fraction=1.0-f_survival, **simulator_config['simulator'])
+                       met_opts=met_opts | {'p_flight': p_flight}, vortex_loss_fraction=1.0-f_survival, **simulator_config['simulator'],
+                       early_plume_model = epm)
         return instance
     
     def __repr__(self):
@@ -672,7 +724,8 @@ class simulator_obj:
             self.next_store += dt_store
         
         if self.aerosol.n_clusters == 0:
-            print('Contrail has evaporated.')
+            if verbose:
+                print('Contrail has evaporated.')
             return
             
         run_end = n_seconds + self.t

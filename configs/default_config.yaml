@@ -13,14 +13,14 @@ simulator:
   force_garbage_collection: true
   check_rhi: false
 early_plume:
-  check_sac: true
-  early_plume: brauer_2021
+  check_SAC: true
+  model: brauer_2021
   minimum_particle_ei: 1e13
 grid:
   dx: 10.0
   dy: 20.0
 aerosol:
-  use_kelvin_effect: False
+  kelvin_effect: false
   allow_settling: true
   allow_negative_values: false
   yx_scaling: 5.0
