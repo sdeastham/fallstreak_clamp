@@ -1,13 +1,13 @@
 simulator:
-  rng_seed: 
+  rng_seed:
   share_initial_water: true
   # Use a lognormal crystal mass (not size) distribution?
   init_lognormal: true
   # Equivalent to a width parameter of 3 (Unterstrasser and Sölch, 2010)
   lognorm_standard_deviation: 2.85
   dt_default: 600
-  nx_max: 300
-  gridded_vars: []
+  nx_max: 450
+  gridded_vars: ['rhi','iwc','r']
   segment_length: 1000.0
   store_point_timeseries: false
   force_garbage_collection: true
@@ -17,21 +17,21 @@ early_plume:
   model: brauer_2021
   minimum_particle_ei: 1e13
 grid:
-  dx: 10.0
-  dy: 20.0
+  dx: 250.0
+  dy: 30.0
 aerosol:
   kelvin_effect: false
   allow_settling: true
   allow_negative_values: false
   yx_scaling: 5.0
-  ode_atol: 2.725e-05
-  ode_rtol: 0.0009
+  ode_atol: 0.000871
+  ode_rtol: 0.000470
   ode_max_step:
   ode_modifiers: []
-  ode_solver: RK45
+  ode_solver: RK23
   assignment_approach: 2
   habit: droxtal
   velocity_calculation: 0
-  n_clusters: 2000
+  n_clusters: 700
   mesh_init: false
   y_boundary: -.inf
