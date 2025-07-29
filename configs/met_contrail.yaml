@@ -10,7 +10,7 @@ met:
     gw_mean_fluctuation: 0.1
 flight:
   soot_ei: 2.8e14
-  p_flight: 238.5
+  p_flight: 250.0
   flight_velocity: 250.0
   fuel_rate: 3.0
   wing_span: 60.9
