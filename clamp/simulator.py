@@ -245,6 +245,9 @@ class simulator_obj:
         
         # Next storage time (always store initial conditions)
         self.next_store = 0
+
+        # Keep track of the total run time so far, in seconds
+        self.runtime = 0.0
         
         # Storing the output - do not initialize yet
         self.history = None
@@ -751,6 +754,9 @@ class simulator_obj:
         if local_pbar:
             pbar.update(int(run_end-self.t))
             pbar.close()
+        
+        # Keep track of total runtime
+        self.runtime += (time() - t_clock_start)
     
     def stretch_segment(self,stretch_factor):
         # Stretching should manifest as:
