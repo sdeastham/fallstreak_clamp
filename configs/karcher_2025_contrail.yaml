@@ -1,0 +1,23 @@
+met:
+  met_type: layer
+  brunt_vaisala: 0.015 # Confirmed
+  arguments:
+    layer_depth: 1000.0 # Confirmed
+    layer_rhi: 1.05 # Karcher uses s = 0 in general.
+    subsat_rhi: 0.50 # Not specified
+    lapse_rate: -8.0 # Confirmed
+    reference_temperature: 220.0 # Confirmed
+    shear: 0.002 # 1D model uses zero shear
+    updraft_cm_s: 0.0
+    horizontal_eddy_diffusivity: 10.0
+    latitude: 60.0 # Confirmed (gives f=1.26e-4)
+    apply_gravity_waves: true
+    gw_mean_fluctuation: 0.15 # Confirmed (default in Fig. 3)
+flight:
+  soot_ei: 2.8e14
+  p_flight: 240.0 # Confirmed
+  flight_velocity: 250.0
+  fuel_rate: 3.0
+  wing_span: 60.9
+  ei_h2o: 1.25
+  efficiency: 0.3
