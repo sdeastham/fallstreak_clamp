@@ -12,17 +12,22 @@ import pickle
 import os
 
 # Wrap these into a function so that we can do it reliably  
-def mutate_config(config,rhi=1.1,gw=0.05,shear=6e-3,seed=None):
+def mutate_config(config,rhi=1.1,gw=0.05,shear=6e-3,seed=None,temperature=None,updraft=None,depth=None):
     config['simulator']['rng_seed'] = seed #813915
     #config['flight']['soot_ei'] = 2e14
     #config['simulator']['gridded_vars'] = ['iwc','r','rhi']
     config['simulator']['gridded_vars'] = []
     config['simulator']['store_point_timeseries'] = False
-    #config['simulator']['dt_default'] = int(600)
-    #config['aerosol']['kelvin_effect'] = False
+    config['simulator']['force_garbage_collection'] = True
     config['met']['arguments']['shear'] = shear
     config['met']['arguments']['layer_rhi'] = rhi
     config['met']['arguments']['gw_mean_fluctuation'] = gw # 0.15 default
+    if depth is not None:
+        config['met']['layer_depth'] = depth
+    if temperature is not None:
+        config['met']['reference_temperature'] = temperature
+    if updraft is not None:
+        config['met']['updraft_cm_s'] = updraft
 
 ref_config = clamp.simulator.simulator_obj.read_config(['configs/reference_config.yaml','configs/karcher_2025_contrail.yaml'],allow_incomplete=False)
 fast_config = clamp.simulator.simulator_obj.read_config(['configs/fast_ref_config.yaml','configs/karcher_2025_contrail.yaml'],allow_incomplete=False)
@@ -37,10 +42,10 @@ if __name__ == "__main__":
         os.makedirs(save_dir)
     timings_file = os.path.join(save_dir,"timings_and_area.pkl")
     restart = False  # Set to True to continue from a previous run
-    n_tests = 10
+    n_tests = 100
     n_hours = 24
     seed = rng.integers(0, 1000000, n_tests, dtype=np.int64)
-    n_vars = 3
+    n_vars = 6
     n_tests_max = 1000  # Maximum number of tests to run
     n_vars_max = 10  # Maximum number of variables to test
     rng_draws = rng.uniform(0, 1, (n_tests_max, n_vars_max))
@@ -52,6 +57,9 @@ if __name__ == "__main__":
     shear = pull_vars(rng_draws[:n_tests, 0], (-6e-3, 6e-3))  # Shear in m/s
     rhi = pull_vars(rng_draws[:n_tests, 1], (1.05, 1.2))  # Relative humidity index
     gw = pull_vars(rng_draws[:n_tests, 2], (0.0, 0.15))  # Mean fluctuation of gravity wave in m/s
+    updraft = pull_vars(rng_draws[:n_tests, 3], (-1, 1))  # Updraft speed in cm/s
+    depth = pull_vars(rng_draws[:n_tests, 4], (500, 1000))  # Layer depth in m
+    temperature = pull_vars(rng_draws[:n_tests, 5], (215, 225))  # Local temperature in K
     timings = {}
     integrated_area = {}
     lifetimes = {}
@@ -82,7 +90,7 @@ if __name__ == "__main__":
         # Create a copy of the base config with modified parameters
         for config_name, current_config in config_data.items():
             config = copy.deepcopy(current_config)
-            mutate_config(config,rhi=rhi[i_test],gw=gw[i_test],shear=shear[i_test],seed=seed[i_test])
+            mutate_config(config,rhi=rhi[i_test],gw=gw[i_test],shear=shear[i_test],seed=seed[i_test],updraft=updraft[i_test],temperature=temperature[i_test],depth=depth[i_test])
             sim = clamp.simulator.simulator_obj.init_from_config(config)
             sim.run_fixed(n_seconds=3600.0*n_hours,verbose=False)
             timings[config_name][i_test] = sim.runtime
@@ -128,9 +136,9 @@ if __name__ == "__main__":
     ax = ax_arr[2]
     ax.set_title('Lifetime Comparison')
 
-    _, ax_arr = plt.subplots(3,2,figsize=(15,15))
+    _, ax_arr = plt.subplots(n_vars,2,figsize=(15,n_vars*5))
     i_ax = 0
-    for var, data in zip(['rhi', 'gw_mean_fluctuation', 'shear'], [rhi, gw, shear]):
+    for var, data in zip(['rhi', 'gw_mean_fluctuation', 'shear', 'temperature', 'updraft', 'depth'], [rhi, gw, shear, temperature, updraft, depth]):
         ax = ax_arr[i_ax,0]
         for config in config_data.keys():
             ax.scatter(data, timings[config], label=config, marker='o')
