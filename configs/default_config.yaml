@@ -17,7 +17,7 @@ early_plume:
   model: brauer_2021
   minimum_particle_ei: 1e13
 grid:
-  dx: 250.0
+  dx: 50.0
   dy: 30.0
 aerosol:
   kelvin_effect: false

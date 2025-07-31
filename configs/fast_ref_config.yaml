@@ -1,0 +1,36 @@
+simulator:
+  rng_seed:
+  share_initial_water: true
+  init_lognormal: true
+  lognorm_standard_deviation: 2.85
+  dt_default: 600
+  nx_max: 1000
+  gridded_vars: []
+  segment_length: 1000.0
+  store_point_timeseries: false
+  force_garbage_collection: false
+  check_rhi: false
+early_plume:
+  check_SAC: true
+  model: brauer_2021
+  minimum_particle_ei: 1e13
+grid:
+  dx: 50.0
+  dy: 10.0
+aerosol:
+  kelvin_effect: false
+  allow_settling: true
+  allow_negative_values: false
+  yx_scaling: 5.0
+  ode_atol: 1.0e-6
+  ode_rtol: 1.0e-3
+  ode_max_step:
+  ode_modifiers: []
+  ode_solver: RK23
+  assignment_approach: 2
+  habit: droxtal
+  velocity_calculation: 0
+  n_clusters: 1500
+  mesh_init: false
+  y_boundary: -.inf
+
