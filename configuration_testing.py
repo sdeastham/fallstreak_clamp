@@ -41,7 +41,7 @@ if __name__ == "__main__":
     if not os.path.isdir(save_dir):
         os.makedirs(save_dir)
     timings_file = os.path.join(save_dir,"timings_and_area.pkl")
-    restart = False  # Set to True to continue from a previous run
+    restart = True # Set to True to continue from a previous run
     n_tests = 100
     n_hours = 24
     seed = rng.integers(0, 1000000, n_tests, dtype=np.int64)

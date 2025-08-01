@@ -1,6 +1,5 @@
 import numpy as np
 import copy
-import os
 import matplotlib.pyplot as plt
 
 from clamp.contrail_properties import contrail_init

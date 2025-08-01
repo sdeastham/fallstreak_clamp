@@ -1,7 +1,5 @@
 import numpy as np
-import os
-import atm_physics
-from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
+from common.phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
 from clamp.aerosol import aerosol
 from clamp.met_arbitrary import met_obj
 from clamp.grid import grid_obj

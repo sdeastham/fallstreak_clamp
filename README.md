@@ -16,7 +16,7 @@ At minimum, CLAMP requires installation of the following packages:
 * numpy
 * scipy
 * ruamel.yaml
-* matplotlib
+* matplotlib (if plotting is desired)
 * tqdm
 * xarray
 * netcdf4

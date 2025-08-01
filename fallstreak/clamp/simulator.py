@@ -1,9 +1,9 @@
 import numpy as np
 import numpy.typing as nptyping
 import os
-import atm_physics
-from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
-from schmidt_appleman import calculate_critical_temperature
+from common import atm_physics
+from common.phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
+from common.schmidt_appleman import calculate_critical_temperature
 
 from clamp.aerosol import aerosol
 from clamp.grid import grid_obj

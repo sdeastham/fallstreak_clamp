@@ -1,6 +1,6 @@
 import numpy as np
-import atm_physics
-from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
+from common import atm_physics
+from common.phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
 
 import scipy.spatial
 import matplotlib.path
