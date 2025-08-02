@@ -35,5 +35,6 @@ classifiers = [
 Repository = "https://github.com/sdeastham/fallstreak.git"
 Issues = "https://github.com/sdeastham/fallstreak/issues"
 
-[tool.setuptools.packages.find]
-where = ["fallstreak"]
+[tool.hatch.build.targets.wheel]
+only-include = ["fallstreak"]
+sources = ["fallstreak"]

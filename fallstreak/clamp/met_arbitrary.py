@@ -1,8 +1,8 @@
 import numpy as np
-from common import atm_physics
-from common.phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
-from clamp.grid import grid_obj
-import common.atmos_isa_mini as isa # International Standard Atmosphere
+from ..common import atm_physics
+from ..common.phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
+from .grid import grid_obj
+from ..common import atmos_isa_mini as isa # International Standard Atmosphere
 from datetime import datetime, timedelta
 import scipy.stats
 

@@ -1,6 +1,6 @@
 import numpy as np
-from phys_constants import cp_air, molar_mass_air, molar_mass_water
-from atm_physics import p_sat_liq, dp_sat_liq_dT
+from .phys_constants import cp_air, molar_mass_air, molar_mass_water
+from .atm_physics import p_sat_liq, dp_sat_liq_dT
 
 def critical_temperature_delta(temperature: float, pressure: float, ambient_rhl: float, efficiency: float,
                                lower_heating_value: float, ei_h2o: float) -> float:

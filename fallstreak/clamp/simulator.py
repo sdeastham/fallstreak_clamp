@@ -1,15 +1,15 @@
 import numpy as np
 import numpy.typing as nptyping
 import os
-from common import atm_physics
-from common.phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
-from common.schmidt_appleman import calculate_critical_temperature
+from ..common import atm_physics
+from ..common.phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
+from ..common.schmidt_appleman import calculate_critical_temperature
 
-from clamp.aerosol import aerosol
-from clamp.grid import grid_obj
-from clamp.history import history_data_obj
-from clamp.contrail_properties import contrail_init
-from clamp.met_arbitrary import met_obj, generate_layer
+from .aerosol import aerosol
+from .grid import grid_obj
+from .history import history_data_obj
+from .contrail_properties import contrail_init
+from .met_arbitrary import met_obj, generate_layer
 
 from warnings import warn
 from time import time

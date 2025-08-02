@@ -2,11 +2,11 @@ import numpy as np
 import copy
 import matplotlib.pyplot as plt
 
-from clamp.contrail_properties import contrail_init
-from clamp.aerosol import aerosol
-from clamp.simulator import simulator_obj, setup_case
-from clamp.grid import grid_obj
-from clamp.history import history_data_obj
+from .contrail_properties import contrail_init
+from .aerosol import aerosol
+from .simulator import simulator_obj, setup_case
+from .grid import grid_obj
+from .history import history_data_obj
 
 temperature = 205.0
 rh_ice = 120.0

@@ -1,5 +1,5 @@
 import numpy as np
-from phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro, boltzmann_constant
+from .phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro, boltzmann_constant
 
 def estimate_dynamic_viscosity(T: float) -> float:
     return 1.458e-6 * np.power(T, 1.5) / (T + 110.4)

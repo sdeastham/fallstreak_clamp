@@ -11,4 +11,4 @@ __version__ = "0.1.0"
 
 # Import key modules or classes here if needed
 # from .module import SomeClass, some_function
-from clamp import simulator
+#from .clamp import simulator

@@ -1,5 +1,5 @@
 import numpy as np
-import phys_constants
+from . import phys_constants
 
 # Persistent (module) variables
 z_int = None

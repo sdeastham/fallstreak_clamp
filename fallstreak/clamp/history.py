@@ -1,8 +1,8 @@
 import numpy as np
-from common.phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
-from clamp.aerosol import aerosol
-from clamp.met_arbitrary import met_obj
-from clamp.grid import grid_obj
+from ..common.phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
+from .aerosol import aerosol
+from .met_arbitrary import met_obj
+from .grid import grid_obj
 
 class history_data_obj:
     # Object to store data
