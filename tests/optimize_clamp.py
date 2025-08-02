@@ -1,12 +1,10 @@
-from clamp import simulator
+from fallstreak.clamp import simulator
 import numpy as np
 from tqdm import tqdm
 import copy
 import os
-import pickle
 import gc
 from time import time
-import ruamel.yaml
 
 f_stored = 'stored_reference.npz'
 f_compare = 'stored_standard.npz'

@@ -1,13 +1,8 @@
-#import cProfile
 import numpy as np
 import matplotlib.pyplot as plt
-#from datetime import datetime, timedelta
-#import importlib
-import clamp.simulator
+from fallstreak.clamp import simulator
 import copy
-#import atm_physics
 from tqdm import tqdm
-#import pstats
 import pickle
 import os
 
@@ -29,8 +24,8 @@ def mutate_config(config,rhi=1.1,gw=0.05,shear=6e-3,seed=None,temperature=None,u
     if updraft is not None:
         config['met']['updraft_cm_s'] = updraft
 
-ref_config = clamp.simulator.simulator_obj.read_config(['configs/reference_config.yaml','configs/karcher_2025_contrail.yaml'],allow_incomplete=False)
-fast_config = clamp.simulator.simulator_obj.read_config(['configs/fast_ref_config.yaml','configs/karcher_2025_contrail.yaml'],allow_incomplete=False)
+ref_config = simulator.simulator_obj.read_config(['configs/reference_config.yaml','configs/karcher_2025_contrail.yaml'],allow_incomplete=False)
+fast_config = simulator.simulator_obj.read_config(['configs/fast_ref_config.yaml','configs/karcher_2025_contrail.yaml'],allow_incomplete=False)
 
 config_data = {'Reference': ref_config,
                'Fast': fast_config}
@@ -91,7 +86,7 @@ if __name__ == "__main__":
         for config_name, current_config in config_data.items():
             config = copy.deepcopy(current_config)
             mutate_config(config,rhi=rhi[i_test],gw=gw[i_test],shear=shear[i_test],seed=seed[i_test],updraft=updraft[i_test],temperature=temperature[i_test],depth=depth[i_test])
-            sim = clamp.simulator.simulator_obj.init_from_config(config)
+            sim = simulator.simulator_obj.init_from_config(config)
             sim.run_fixed(n_seconds=3600.0*n_hours,verbose=False)
             timings[config_name][i_test] = sim.runtime
             integrated_area[config_name][i_test] = sim.history.integrated_surface_area

@@ -4,8 +4,8 @@ from . import common
 import importlib
 import os
 
-def standard_config(model='CLAMP',
-                   config_name='fast_ref_config.yaml',):
+def standard_config(config_name='fast_ref_config.yaml',
+                    model='CLAMP',return_filename=False):
     """
     Returns a standard configuration for the specified model.
     
@@ -19,11 +19,17 @@ def standard_config(model='CLAMP',
     if model.lower() == 'clamp':
         code_dir = importlib.resources.files('fallstreak')
         data_dir = os.path.join(os.path.dirname(os.path.dirname(code_dir)),'configs','clamp')
-        config_file = os.path.join(data_dir,config_name)
+        config_file = os.path.join(data_dir,config_name if config_name.endswith('.yaml') else config_name + '.yaml')
         if not os.path.isfile(config_file):
             print('Requested configuration file does not exist.\nStandard configuration files are:')
             for file in os.listdir(data_dir):
                 if file.endswith('.yaml'):
                     print(f" - {file}")
             raise ValueError(f"Configuration file {config_file} does not exist.")
-        return clamp.simulator.simulator_obj.read_config(config_file,allow_incomplete=True)
+        if return_filename:
+            return config_file
+        else:
+            # Read the configuration file
+            return clamp.simulator.simulator_obj.read_config(config_file,allow_incomplete=True)
+    else:
+        raise ValueError(f"Model '{model}' is not supported. Currently only 'CLAMP' is available.")
