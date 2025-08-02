@@ -1,0 +1,2 @@
+*.nc filter=lfs diff=lfs diff=git-lfs
+*.nc4 filter=lfs diff=lfs diff=git-lfs

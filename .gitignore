@@ -55,5 +55,4 @@ docs/_build/
 *.np[yz]
 
 # Specific to fallstreak
-data/
 .vscode/
