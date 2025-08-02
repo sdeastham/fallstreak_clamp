@@ -405,7 +405,7 @@ class simulator_obj:
             yaml.dump(config_data,f)
 
     @staticmethod
-    def read_config(filenames,allow_incomplete=False):
+    def read_config(filenames,allow_incomplete=False,suppress_warnings=True):
         '''Read one or more YAML configuration files into a single dictionary
         '''
         if isinstance(filenames, str):
@@ -432,7 +432,8 @@ class simulator_obj:
         if len(missing) > 0:
             missing_msg = f'Missing the following field(s) from the configuration file(s): {", ".join(missing):s}'
             if allow_incomplete:
-                print(missing_msg)
+                if not suppress_warnings:
+                    warn(missing_msg)
             else:
                 raise ValueError(missing_msg)
         return config
@@ -450,11 +451,29 @@ class simulator_obj:
         return cls.init_from_config(config, **kwargs)
     
     @classmethod
-    def init_from_config(cls, simulator_config: dict,
+    def init_from_config(cls, simulator_config: dict | list,
                          r_init: float = 1.0e-9, activation_fraction: float=1.0,
                          x_range=[-1500.0,1500.0], y_range=[-1500.0,200.0],
                          verbose=False):
-        # WARNING: This will mutate the simulator_config object!
+        '''Initialize a simulation using a simulator configuration dictionary or list of dictionaries.
+        simulator_config -- dictionary or list of dictionaries containing the configuration data
+        r_init -- initial radius of the crystals, meters
+        activation_fraction -- fraction of soot particles that activate into ice crystals
+        x_range -- range of the x-axis, meters
+        y_range -- range of the y-axis, meters
+        verbose -- whether to print out information about the simulation
+        '''
+        if isinstance(simulator_config, list):
+            # Merge the list of configurations into a single dictionary
+            simulator_config_list = copy.deepcopy(simulator_config)
+            simulator_config = simulator_config_list[0]
+            for config_add in simulator_config_list[1:]:
+                merge(simulator_config, config_add)
+        elif isinstance(simulator_config, dict):
+            # Make a copy so that we do not modify the original
+            simulator_config = copy.deepcopy(simulator_config)
+        else:
+            raise ValueError('Invalid simulator configuration provided. Must be a dictionary or a list of dictionaries.')
         
         # Unpack the options
         flight_opts = simulator_config['flight']
