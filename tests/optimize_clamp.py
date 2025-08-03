@@ -63,7 +63,7 @@ flight_options = {'p_flight': 238.5,
                   'ei_h2o': 1.25,
                   'efficiency': 0.3,}
 
-epm_options = {'check_sac': True,
+epm_options = {'check_SAC': True,
                'early_plume': 'brauer_2021',
                'minimum_particle_ei': 1e13}
 
