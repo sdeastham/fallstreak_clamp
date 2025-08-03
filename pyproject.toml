@@ -37,4 +37,4 @@ Issues = "https://github.com/sdeastham/fallstreak/issues"
 
 [tool.hatch.build.targets.wheel]
 only-include = ["src/fallstreak"]
-sources = ["src]
+sources = ["src"]
