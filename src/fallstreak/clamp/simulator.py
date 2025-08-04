@@ -1123,8 +1123,31 @@ def read_apcemm_file(f_path,run_dir=None):
     T_init = np.interp(p_emit,np.flip(p_met),np.flip(T_met))
     rhi_emit = np.interp(p_emit,np.flip(p_met),np.flip(rhi_met))
     
-    clamp_opts = dict(p_flight=p_emit,r_init=init_radius,soot_ei=soot_num_ei,
-                      fuel_rate=fuel_flow_rate,flight_velocity=flight_speed,
-                      p_met=p_met,T_met=T_met,shear_met=shear_met,rhi_met=rhi_met)
+    #clamp_opts = dict(p_flight=p_emit,r_init=init_radius,soot_ei=soot_num_ei,
+    #                  fuel_rate=fuel_flow_rate,flight_velocity=flight_speed,
+    #                  p_met=p_met,T_met=T_met,shear_met=shear_met,rhi_met=rhi_met)
+    met_args = {'horizontal_eddy_diffusivity': 10.0,
+                'latitude': 60.0,
+                'apply_gravity_waves': False,
+                'gw_mean_fluctuation': 0.1}
+
+    met_opts = {'met_type': 'arbitrary',
+                'brunt_vaisala': opts['PARAMETER MENU']['METEOROLOGICAL PARAMETERS SUBMENU']['Brunt-Vaisala Frequency [s^-1] (double)'],
+                'arguments': met_args,
+                'filepath': met_file,}
     
-    return clamp_opts
+    # Read in and sanitize data from the met file
+    simulator_obj.read_arbitrary_met(met_opts)
+    
+    flight_opts = {'soot_ei': soot_num_ei,
+                   'fuel_rate': fuel_flow_rate,
+                   'flight_velocity': flight_speed,
+                   'wing_span': wing_span,
+                   'p_flight': p_emit,
+                   'ei_h2o': 1.25, # kg H2O/kg water,
+                   'efficiency': 0.3, # 30% efficiency
+                    }
+    
+    config = {'met': met_opts, 'flight': flight_opts}
+    
+    return config
