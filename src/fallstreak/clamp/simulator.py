@@ -195,7 +195,7 @@ class simulator_obj:
             raise ValueError('Simulator initialized with 100% vortex losses.')
 
         # Multiple RNGs used. The seed is actually a sequence seed
-        if np.issubdtype(rng_seed,np.integer) or rng_seed is None:
+        if np.issubdtype(np.asarray(rng_seed).dtype,np.integer) or rng_seed is None:
             self.rng_seed = rng_seed
             seed_sequence = np.random.SeedSequence(rng_seed)
             seed_list = seed_sequence.spawn(2)
