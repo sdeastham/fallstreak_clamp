@@ -22,7 +22,7 @@ class history_data_obj:
         # Only store grid data if we want to store gridded output
         if gridded_vars is not None and len(gridded_vars) > 0:
             self.vars_1d += ['x_edge','y_edge']
-            self.vars_2d += [f'{x}_grid' for x in gridded_vars]
+            self.vars_2d += [f'{x.lower()}_grid' for x in gridded_vars]
         self.store_point_timeseries = store_point_timeseries
         if self.store_point_timeseries:
             self.vars_p += ['x','y','radius','rhi']
