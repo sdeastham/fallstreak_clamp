@@ -566,7 +566,7 @@ class simulator_obj:
             print(f'Initial soot EI of {flight_opts["soot_ei"]:.4e} particles per kg')
             print(f' -> Fuel burn of {fuel_rate*1.0e3:.2f} g/s')
             print(f' -> Flight velocity of {flight_velocity:.1f} m/s')
-            print(f' --> fuel rate of {1e3*fuel_rate/flight_velocity:.1f} kg/km')
+            print(f' --> Fuel rate of {1e3*fuel_rate/flight_velocity:.1f} kg/km')
             print(f' ---> {n_crystals:.4e} crystals per meter')
         
         # Add fuel water and recompute r_init
