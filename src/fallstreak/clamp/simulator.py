@@ -542,7 +542,11 @@ class simulator_obj:
         
         # Verify that we actually got some activation
         if activated_particle_ei <= 0.0:
+            if verbose:
+                print('Contrail did not survive jet phase.')
             return None
+        elif verbose:
+            print(f'Post-jet ice crystal number is {activated_particle_ei/flight_opts["soot_ei"]:.3%} of soot number.')
         
         # Use Lottermoser and Unterstrasser (2025) to determine the contrail dimensions and 
         # vortex sinking crystal losses
@@ -557,6 +561,13 @@ class simulator_obj:
             if verbose:
                 print('Contrail did not survive vortex sinking.')
             return None
+        elif verbose:
+            print(f'{f_survival:.3%} of post-jet ice particles survived vortex sinking.')
+            print(f'Initial soot EI of {flight_opts["soot_ei"]:.4e} particles per kg')
+            print(f' -> Fuel burn of {fuel_rate*1.0e3:.2f} g/s')
+            print(f' -> Flight velocity of {flight_velocity:.1f} m/s')
+            print(f' --> fuel rate of {1e3*fuel_rate/flight_velocity:.1f} kg/km')
+            print(f' ---> {n_crystals:.4e} crystals per meter')
         
         # Add fuel water and recompute r_init
         m_init = ((4.0/3.0) * np.pi * 997.0 * r_init * r_init * r_init) + (fuel_water/n_crystals)

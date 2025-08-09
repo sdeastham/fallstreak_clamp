@@ -18,7 +18,7 @@ class aerosol:
                  y_boundary=-np.inf,rng=None,kelvin_effect=False,allow_settling=True,mesh_init=False,
                  n_clusters_max=1e5,habit='droxtal',ode_solver='RK23',ode_atol=None,ode_rtol=None,
                  ode_max_step=None,assignment_approach: int=2,yx_scaling: float=5.0,
-                 **kwargs):
+                 diffuse_ice: bool=True, **kwargs):
         # Kelvin effect is off for most of the simulation as it matters most:
         #  a) during vortex sinking; and
         #  b) when particles compete in late contrail life.
@@ -123,6 +123,11 @@ class aerosol:
         # from the contrail) or fail?
         self.allow_negative_values = False
 
+        # Apply eddy diffusivity in the horizontal direction? Applies the eddy diffusivity
+        # approach used in FLEXPART (see Eq. A2 of Bakels et al. 2024)
+        # DOI: https://doi.org/10.5194/gmd-17-7595-2024
+        self.diffuse_ice = diffuse_ice
+
         # Clear pre-calculated quantities
         self.clear()
     
@@ -225,7 +230,11 @@ class aerosol:
     def advect(self,met,dt):
         if self.n_clusters <= 0:
             return
-        v = met.wind_sample(self.y)#self.y * met.shear
+        v = met.wind_sample(self.y)
+        if self.diffuse_ice:
+            # See Eq. A2 of Bakels et al. (2024)
+            # DOI: https://doi.org/10.5194/gmd-17-7595-2024
+            v += self.rng.normal(0.0,np.sqrt(2.0*met.eddy_diffusivity/dt),v.size)
         self.x += v*dt
         # Also need to advect water vapor (!)
         met.advect_h2o(dt)
