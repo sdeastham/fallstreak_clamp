@@ -274,6 +274,9 @@ class simulator_obj:
 
         # In case we want to save the configuration used to initialize the simulator
         self.initial_config = copy.deepcopy(self.full_config)
+        
+        # Do we use different buffer region sizes on left and right?
+        self.directional_buffering = True
     
     @property
     def name(self):
@@ -597,6 +600,11 @@ class simulator_obj:
             dt_sum = 0.0
             dy = np.min(self.met.grid.dy_vec)
             n_subcycles = 0
+            # Need to account for diffusion, if simulated
+            if self.aerosol.diffuse_ice:
+                diff_v_max = 4.0 * np.sqrt(2.0*self.met.eddy_diffusivity/dt)
+            else:
+                diff_v_max = 0.0
             while dt_sum < dt and self.aerosol.n_clusters > 0:
                 dt_rem = dt - dt_sum
                 # Safety valve - avoid tiny steps (also paranoid about
@@ -615,11 +623,19 @@ class simulator_obj:
                 
                 self.aerosol.settle(self.met,dt_sub,recompute_v=False)
                 # What is the furthest that a cluster could advect in one time step?
-                max_displacement = self.met.grid.dx * np.ceil(dt*np.max(np.abs(self.met.wind_sample(self.aerosol.y)))/self.met.grid.dx)
+                #max_displacement = self.met.grid.dx * np.ceil(dt*np.max(np.abs(self.met.wind_sample(self.aerosol.y)))/self.met.grid.dx)
+                dx = self.met.grid.dx
+                left_displacement = max(5.0*dx,-1.0*dx*np.ceil(dt*(-diff_v_max + np.min(self.met.wind_sample(self.aerosol.y)))/self.met.grid.dx))
+                right_displacement = max(5.0*dx,dx*np.ceil(dt*(diff_v_max + np.max(self.met.wind_sample(self.aerosol.y)))/self.met.grid.dx))
+                if self.directional_buffering:
+                    x_buffer = [left_displacement,right_displacement]
+                else:
+                    # Old-fashioned version
+                    x_buffer = max(5000,np.abs(left_displacement),np.abs(right_displacement))
                 # If the wind speed increases monotonically with depth, this can be simplified as follows:
                 #max_displacement = self.met.grid.dx * np.ceil(np.abs(dt*self.met.wind_sample(np.min(self.aerosol.y)))/self.met.grid.dx)
                 #print(f'MAX DISPLACEMENT: {max_displacement/1000.0:.2f} km')
-                self.check_grid(x_buffer=max(5.0e3,max_displacement),extension_factor=extension_factor)
+                self.check_grid(x_buffer=x_buffer,extension_factor=extension_factor)
                 
                 # Force recomputation of triangulation
                 self.aerosol.clear()
@@ -848,6 +864,11 @@ class simulator_obj:
         # x_buffer: minimum distance between the grid edge and the contrail
         # extension_factor: multiple on x_buffer for the grid extension
         # For y, we just use the buffer
+        if np.ndim(x_buffer) == 0:
+            left_buffer = x_buffer
+            right_buffer = x_buffer
+        else:
+            left_buffer, right_buffer = x_buffer
         
         xe = self.met.grid.x_edge
         # Have any aerosol particles reached the edge?
@@ -868,15 +889,15 @@ class simulator_obj:
                 x_max = max(rhi_x_max,x_max)
                 x_min = min(rhi_x_min,x_min)
         
-        expand_right = x_max >= xe[-1] - x_buffer
-        expand_left = x_min <= xe[0] + x_buffer
+        expand_right = x_max >= xe[-1] - right_buffer
+        expand_left = x_min <= xe[0] + left_buffer
         expand_ceil = y_max >= ye[-1] - ceil_buffer
         expand_base = y_min <= ye[0] + base_buffer
 
         allow_shrinking = self.allow_shrinking
         shrink_ceil = allow_shrinking and ((not expand_ceil) and (y_max < ye[-1] - ceil_buffer))
-        shrink_right = allow_shrinking and ((not expand_right) and (x_max < xe[-1] - x_buffer))
-        shrink_left = allow_shrinking and ((not expand_left) and (x_min > xe[0] + x_buffer))
+        shrink_right = allow_shrinking and ((not expand_right) and (x_max < xe[-1] - right_buffer))
+        shrink_left = allow_shrinking and ((not expand_left) and (x_min > xe[0] + left_buffer))
 
         expand_any = expand_right or expand_left or expand_ceil or expand_base
         shrink_any = shrink_left or shrink_right or shrink_ceil
@@ -934,24 +955,28 @@ class simulator_obj:
             # How many more cells would the buffer be?
             # We need this to be an integer so that the old edges align
             dx = self.met.grid.dx
-            n_new = int(np.ceil(extension_factor*x_buffer/dx))
-            x_buffer_rounded = dx * n_new
+            # For operations on the right
+            n_new = int(np.ceil(extension_factor*right_buffer/dx))
+            right_buffer_rounded = dx * n_new
+            # For operations on the left
+            n_new = int(np.ceil(extension_factor*left_buffer/dx))
+            left_buffer_rounded = dx * n_new
             old_nx = self.met.grid.nx
             # What columns should they be copied to?
             left_offset_from = 0
             left_offset_to = 0
             nx_copy = old_nx
             if expand_right:
-                x_range[1] += x_buffer_rounded
+                x_range[1] += right_buffer_rounded
             elif shrink_right:
-                x_range[1] = xe[0] + dx*np.ceil((x_max + x_buffer - xe[0])/dx)
+                x_range[1] = xe[0] + dx*np.ceil((x_max + right_buffer - xe[0])/dx)
                 nx_copy = int((x_range[1] - xe[0])/dx)
             if expand_left:
-                x_range[0] -= x_buffer_rounded
+                x_range[0] -= left_buffer_rounded
                 left_offset_to = n_new
             elif shrink_left:
                 # Copy into a reduced domain
-                n_lost = int(np.floor(((x_min - x_buffer) - xe[0])/dx))
+                n_lost = int(np.floor(((x_min - left_buffer) - xe[0])/dx))
                 x_range[0] = xe[0] + dx*n_lost
                 left_offset_from = n_lost
                 nx_copy -= n_lost
