@@ -234,7 +234,10 @@ class aerosol:
         if self.diffuse_ice:
             # See Eq. A2 of Bakels et al. (2024)
             # DOI: https://doi.org/10.5194/gmd-17-7595-2024
-            v += self.rng.normal(0.0,np.sqrt(2.0*met.eddy_diffusivity/dt),v.size)
+            # Truncate to +/- 4x the standard deviation to avoid
+            # arbitrarily large domains
+            v_std = np.sqrt(2.0*met.eddy_diffusivity/dt)
+            v += np.clip(self.rng.normal(0.0,v_std,v.size),-4.0*v_std,v_std)
         self.x += v*dt
         # Also need to advect water vapor (!)
         met.advect_h2o(dt)
