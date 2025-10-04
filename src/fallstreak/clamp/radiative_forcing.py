@@ -1,6 +1,10 @@
 import numpy as np
 import xarray as xr # For reading netCDF files
 import os
+from datetime import datetime, timedelta
+from .met_arbitrary import met_obj
+from .aerosol import aerosol
+from .history import calculate_layer_average_properties
 
 class rf_lookup_obj:
     def __init__(self,rf_file_dir=None,shapes=None):
@@ -14,3 +18,91 @@ class rf_lookup_obj:
         self.lut_data = {}
         for shape in shapes:
             self.lut_data[shape] = xr.open_dataset(os.path.join(rf_file_dir,f'yang2013_{shape}.nc'))
+
+    def calculate_rf(self,iwc,reff,cloud_temperature,sfc_temperature,albedo,lwc_od=0.0,shape='droxtals',sza=60.0):
+        """
+        Calculate the radiative forcing for a given set of atmospheric and cloud properties.
+        
+        Parameters:
+        - iwc: Ice water content in g/m^3
+        - reff: Effective radius in micrometers
+        - shape: Shape of the ice crystals ('droxtals', 'plates', 'aggregates')
+        - sza: Solar zenith angle in degrees (default is 60.0)
+        - cloud_temperature: Cloud temperature in Kelvin
+        - sfc_temperature: Surface temperature in Kelvin
+        - albedo: Surface albedo, between 0 and 1
+        - lwc_od: Below-contrail liquid water cloud optical thickness at 550 nm (default is 0.0)
+        
+        Returns:
+        - rf_sw: Shortwave radiative forcing in W/m^2
+        - rf_lw: Longwave radiative forcing in W/m^2
+        - rf_net: Net radiative forcing in W/m^2
+        """
+
+        if shape not in self.lut_data:
+            raise ValueError(f"Shape '{shape}' not found in lookup tables. Available shapes: {list(self.lut_data.keys())}")
+        
+        lut = self.lut_data[shape]
+        
+        # Find nearest indices for all dimensions
+        sza_idx = np.abs(lut.solar_zenith_angle.values - np.abs(sza)).argmin()
+        iwc_idx = np.abs(lut.ice_water_content.values - iwc).argmin()
+        reff_idx = np.abs(lut.crystal_effective_radius.values - reff).argmin()
+        cloud_temperature_idx = np.abs(lut.ice_cloud_temp.values - cloud_temperature).argmin()
+        albedo_idx = np.abs(lut.surface_albedo.values - albedo).argmin()
+        sfc_temperature_idx = np.abs(lut.surface_temperature.values - sfc_temperature).argmin()
+        lwc_idx = np.abs(lut.optical_thickness_liquid_water_cloud.values - lwc_od).argmin()
+
+        # Extract the radiative effect of the cloud. Positive means warming, negative means cooling.
+        rf_sw = lut.RE_sol[sza_idx, cloud_temperature_idx, albedo_idx, iwc_idx, sfc_temperature_idx, reff_idx, lwc_idx].values.item() if sza < 90 else 0.0
+        rf_lw = lut.RE_tir[sza_idx, cloud_temperature_idx, albedo_idx, iwc_idx, sfc_temperature_idx, reff_idx, lwc_idx].values.item()
+        rf_net = rf_sw + rf_lw
+        
+        return rf_sw, rf_lw, rf_net
+    
+    def rf_from_state(self, aerosol_data: aerosol, met_data: met_obj, start_time: datetime, seconds_since_start: float,
+                      sfc_temperature=285.0, sfc_albedo=0.3, lwc_od=0.0, latitude=30.0,longitude=0.0):
+        """
+        Calculate the radiative forcing for a given aerosol and meteorological state.
+        
+        Parameters:
+        - aerosol: An aerosol object with attributes 'mass' (g/m^3) and 'area' (m^2/m^3)
+        - met: A meteorological object with attributes 'temperature' (K), 'surface_temperature' (K), and 'surface_albedo' (0-1)
+        - shape: Shape of the ice crystals ('droxtals', 'plates', 'aggregates')
+        - start_time: Simulation start time (datetime object)
+        - current_time: Current simulation time (datetime object)
+        - lwc_od: Below-contrail liquid water cloud optical thickness at 550 nm (default is 0.0)
+        
+        Returns:
+        - rf_sw: Shortwave radiative forcing in W/m^2
+        - rf_lw: Longwave radiative forcing in W/m^2
+        - rf_net: Net radiative forcing in W/m^2
+        """
+        # Calculate solar zenith angle
+        import pytz
+        time = start_time + timedelta(seconds=seconds_since_start)
+        sza = rf_lookup_obj.calculate_solar_zenith_angle(time.replace(tzinfo=pytz.UTC), latitude, longitude)
+        # Calculate IWC and Reff
+        iwc, reff, cloud_temperature, layer_width, layer_depth = calculate_layer_average_properties(aerosol_data,met_data)
+        shape = aerosol_data.crystal_shape if hasattr(aerosol_data,'crystal_shape') else 'aggregates'
+        rf_sw, rf_lw, rf_net = self.calculate_rf(iwc,reff,cloud_temperature,sfc_temperature,sfc_albedo,lwc_od, shape, sza)
+
+        return (iwc, reff, sza, cloud_temperature, layer_width, layer_depth, rf_sw, rf_lw, rf_net)
+
+    @staticmethod
+    def calculate_solar_zenith_angle(time: datetime, latitude: float, longitude: float):
+        """
+        Calculate the solar zenith angle for a given time and location.
+        
+        Parameters:
+        - time: A datetime object representing the time of interest.
+        - latitude: Latitude in degrees.
+        - longitude: Longitude in degrees.
+        
+        Returns:
+        - Solar zenith angle in degrees.
+        """
+        from pysolar.solar import get_altitude
+        altitude = get_altitude(latitude, longitude, time)
+        sza = 90.0 - altitude
+        return max(0.0, min(180.0, sza))  # Clamp between 0 and 180 degrees

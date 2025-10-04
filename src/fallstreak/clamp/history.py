@@ -21,8 +21,8 @@ class history_data_obj:
         
         self.vars_0d += ['t','n_total','mass','area','segment_length','temperature_offset']
         if self.rf_method is not None:
-            self.vars_0d += ['rf_sw','rf_lw','rf_net']
-            
+            self.vars_0d += ['rf_sw','rf_lw','rf_net','sza','width']
+
         # Only store grid data if we want to store gridded output
         if gridded_vars is not None and len(gridded_vars) > 0:
             self.vars_1d += ['x_edge','y_edge']
@@ -136,6 +136,8 @@ class history_data_obj:
         else:
             f = ax_arr.ravel()[0].figure
         plot_vars = ['n_total','mass','area','segment_length']
+        if self.rf_method is not None:
+            plot_vars[-1] = 'rf_net'
         t = self.t/3600.0
         for i_var, var in enumerate(plot_vars):
             ax = ax_arr.ravel()[i_var]
@@ -175,6 +177,18 @@ class history_data_obj:
         self.area[i] = aerosol_pop.surface_area_total # m2
         self.segment_length[i] = segment_length
         self.temperature_offset[i] = met.T_offset # K
+
+        if self.rf_method is not None:
+            (iwc, reff, sza, cloud_temperature, layer_width, layer_depth, rf_sw, rf_lw, rf_net) = \
+                                                            self.rf_method.rf_from_state(
+                                                                aerosol_pop,met,met.t_init,seconds_since_start=t,
+                                                                sfc_temperature=280.0,sfc_albedo=0.3,
+                                                                lwc_od=0.0,latitude=30.0,longitude=0.0)
+            self.rf_sw[i] = rf_sw
+            self.rf_lw[i] = rf_lw
+            self.rf_net[i] = rf_net
+            self.width[i] = layer_width
+            self.sza[i] = sza
 
         grid = met.grid
         # Variable-size 1D variables
@@ -441,3 +455,36 @@ class history_data_obj:
             ani.save(gif_filename,writer=writer)
         
         return ani
+
+def calculate_layer_average_properties(aerosol_data: aerosol, met_data: met_obj):
+    """Calculate the layer-averaged ice water content (IWC), effective radius (Reff),
+    and temperature for a given aerosol and meteorological state.
+
+    Parameters:
+    - aerosol_data: An instance of the aerosol class containing aerosol properties.
+    - met_data: An instance of the met_obj class containing meteorological data.
+
+    Returns:
+    - iwc: Layer-averaged ice water content in g/m^3.
+    - reff: Layer-averaged effective radius in micrometers.
+    - cloud_temperature: Layer-averaged temperature in Kelvin.
+    - layer_depth: Depth of the layer in meters (actually the area divided by the width).
+    - layer_width: Width of the layer in meters.
+    """
+    # Calculate IWC in g/m^3
+    ice_mass = np.sum(aerosol_data.cluster_mass) * 1.0e3 # Convert from kg/m to g/m
+    xsa = aerosol_data.contrail_xsa # m2
+    # Cross-sectional area can be zero if there are <= 2 clusters remaining
+    if xsa == 0:
+        return 0.0, 1.0, 273.15, 0.0, 1.0
+    
+    iwc = ice_mass / xsa # g/m3
+
+    # Calculate effective radius in micrometers. Want the area-weighted mean
+    surface_area = aerosol_data.surface_area  # m^2 associated with each cluster
+    reff = np.sum(aerosol_data.radius * surface_area) / np.sum(surface_area)
+    cloud_temperature = np.mean(met_data.temperature_sample(aerosol_data.y))
+    layer_width = np.max(aerosol_data.y) - np.min(aerosol_data.y)
+    layer_depth = xsa / layer_width
+    
+    return iwc, reff, cloud_temperature, layer_depth, layer_width

@@ -474,6 +474,11 @@ class aerosol:
             self._tri = scipy.spatial.Delaunay(self.points)
         return self._tri
     
+    @property
+    def contrail_xsa(self):
+        # Cross-sectional area of the contrail in m2
+        return 0.0 if self.hull is None else self.hull.volume
+    
     def assign_grid(self,grid):
         n_cells = grid.nx * grid.ny
         grid_xy = np.zeros((n_cells,2))
