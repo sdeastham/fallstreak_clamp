@@ -33,4 +33,5 @@ aerosol:
   n_clusters: 1500
   mesh_init: false
   y_boundary: -.inf
-
+  assignment_block_size: 3
+  use_block_assignment: true

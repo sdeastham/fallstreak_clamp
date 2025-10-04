@@ -18,7 +18,7 @@ class aerosol:
                  y_boundary=-np.inf,rng=None,kelvin_effect=False,allow_settling=True,mesh_init=False,
                  n_clusters_max=1e5,habit='droxtal',ode_solver='RK23',ode_atol=None,ode_rtol=None,
                  ode_max_step=None,assignment_approach: int=2,yx_scaling: float=5.0,
-                 diffuse_ice: bool=True, **kwargs):
+                 diffuse_ice: bool=True, assignment_block_size: int=3, use_block_assignment: bool=True, **kwargs):
         # Kelvin effect is off for most of the simulation as it matters most:
         #  a) during vortex sinking; and
         #  b) when particles compete in late contrail life.
@@ -128,6 +128,15 @@ class aerosol:
         # DOI: https://doi.org/10.5194/gmd-17-7595-2024
         self.diffuse_ice = diffuse_ice
 
+        # Block size for KDTree query optimization (3x3, 5x5, 7x7, etc.)
+        # Must be odd to have a clear center cell
+        self.assignment_block_size = assignment_block_size if assignment_block_size % 2 == 1 else assignment_block_size + 1
+        
+        # Whether to use block assignment optimization (if False, query all points individually)
+        self.use_block_assignment = use_block_assignment
+        if self.assignment_block_size == 1: # Block size of 1 is the same as not using block assignment
+            self.use_block_assignment = False
+
         # Clear pre-calculated quantities
         self.clear()
     
@@ -142,7 +151,8 @@ class aerosol:
         config = {}
         for key in ['allow_settling','allow_negative_values','yx_scaling','ode_atol','ode_rtol',
                     'ode_max_step','ode_modifiers','ode_solver','assignment_approach','habit',
-                    'velocity_calculation','n_clusters','mesh_init','y_boundary','kelvin_effect']:
+                    'velocity_calculation','n_clusters','mesh_init','y_boundary','kelvin_effect',
+                    'assignment_block_size','use_block_assignment']:
             config[key] = getattr(self,key)
         return config
     
@@ -486,15 +496,33 @@ class aerosol:
         xy = np.c_[x.ravel(),y.ravel()]
         return np.reshape(hullpath.contains_points(xy),x.shape)
     
-    def clusters_per_cell(self,grid):
-        count_grid = np.zeros((grid.ny,grid.nx))
+    def _count_clusters_per_grid(self, grid):
+        """
+        Computes all cluster-to-cell mapping information efficiently.
+        Counts the number of clusters in each grid cell and also creates a 1D array with the cluster indices.
+
+        Parameters
+        ----------
+        grid : Grid
+            The computational grid
+
+        Returns
+        -------
+        count_grid : np.ndarray
+            2D array (ny,nx) with the count of clusters in each grid cell.
+        idx_1d : np.ndarray
+            1D array with the parent cluster index (1D flattened) for each cluster
+        """
+        count_grid = np.zeros((grid.ny, grid.nx), dtype=np.int32)
         x_idx = self.x_idx(grid)
         y_idx = self.y_idx(grid)
-        cluster_parents = np.zeros(self.n_clusters,int)
-        cluster_parents = y_idx * grid.nx + x_idx
-        for i in range(self.n_clusters):
-            count_grid[y_idx[i],x_idx[i]] += 1
-        return count_grid, cluster_parents
+        idx_1d = y_idx * grid.nx + x_idx
+        
+        # Vectorized counting using np.add.at for in-place accumulation
+        # This handles duplicate indices correctly by summing contributions
+        np.add.at(count_grid, (y_idx, x_idx), 1)
+        
+        return count_grid, idx_1d
     
     # This version maps crystals evenly
     def map_to_iwc(self,grid):
@@ -740,22 +768,18 @@ class aerosol:
         #    This means that every triangle will share its water across exactly 3
         #    clusters. However, a single grid cell could share across thousands.
         raise ValueError('Triangulated assignment not yet implemented')
-    
+
     def assign_within_hull(self,grid,exclusive=True,sparse=None):
         if sparse is None:
             sparse = sparse_aerosol
-        # For the convex hull described by the 
         # Figure out how many clusters there are per cell
-        clusters_per_cell, cluster_parents = self.clusters_per_cell(grid)
-        
+        clusters_per_cell, idx_1d = self._count_clusters_per_grid(grid)
+
         # Assign all grid cells to at least one cluster
         
         grid_x, grid_y = np.meshgrid(grid.x_mid,grid.y_mid) # shape of grid_x is [ny,nx]
             
-        # Parent cells of the existing clusters
-        x_idx = self.x_idx(grid)
-        y_idx = self.y_idx(grid)
-        idx_1d = (y_idx * grid.nx) + x_idx
+        # Note: x_idx, y_idx, idx_1d are already computed above, no need to recalculate
             
         # Identify cells which are within the convex hull but do not contain clusters.
         # Cell centroid must be in the hull to be counted if it does not already
@@ -776,10 +800,23 @@ class aerosol:
             # Use yx_scaling to figure out how assignment is performed (large yx_scaling means
             # that you look horizontally more than vertically)
             yx_scaling = self.yx_scaling
-            idx_1d_extra = np.flatnonzero(needs_assignment)
-            xy_extra = np.c_[grid_x[needs_assignment],grid_y[needs_assignment]*yx_scaling]
-            nn_distances, nn_cluster_idx = self.tree.query(xy_extra)
             
+            if self.use_block_assignment:
+                # Performance optimization: instead of querying every cell individually,
+                # group cells into NxN blocks and query only the center of each block
+                nn_cluster_idx, idx_1d_extra = self._block_assignment(
+                    needs_assignment, grid, grid_x, grid_y, yx_scaling)
+            
+            else:
+                # Original approach: query each cell individually
+                # Get coordinates directly from boolean mask
+                xy_extra = np.c_[grid_x[needs_assignment], 
+                                grid_y[needs_assignment] * yx_scaling]
+                _, nn_cluster_idx = self.tree.query(xy_extra)
+                
+                # Compute 1D indices of the extra cells
+                idx_1d_extra = np.flatnonzero(needs_assignment)
+
             # Need to include cells which contain a cluster but where the centroid is
             # not within the convex hull
             all_in_contrail = centroids_in_contrail.copy()
@@ -794,56 +831,31 @@ class aerosol:
         #gc.collect()
       
         if sparse:
-            row_ind = []
-            col_ind = []
-            data = []
-            # Assign parent cells
-            sort_order = np.argsort(idx_1d)
-            i_unique = 0
-            curr_idx = idx_1d_unique[i_unique]
-
-            clusters_per_cell = np.zeros(n_participants)
-            for i_cluster in sort_order:
-                # We need to know which of the unique indices this corresponds to..
-                idx_1d_out = cluster_parents[i_cluster]
-                while idx_1d_out > curr_idx:
-                    i_unique += 1
-                    curr_idx = idx_1d_unique[i_unique]
-                #cluster_array[i_cluster,i_unique] = 1.0
-                row_ind.append(i_cluster)
-                col_ind.append(i_unique)
-                data.append(1.0)
-                clusters_per_cell[i_unique] += 1
+            # Compute the index mapping once for all next three methods
+            idx_to_col = self._build_index_mapping(idx_1d_unique)
             
-            if exclusive:
-                # Cells with more than one cluster share that air exclusively
-                for i_unique in range(n_participants):
-                    n_clusters_local = clusters_per_cell[i_unique]
-                    if n_clusters_local > 1:
-                        #data[col_ind == i_unique] /= n_clusters_local
-                        for i in range(len(data)):
-                            if col_ind[i] == i_unique:
-                                data[i] /= n_clusters_local
+            # Extract cluster counts directly from clusters_per_cell using idx_1d_unique
+            # Convert 1D indices back to 2D coordinates
+            y_idx = idx_1d_unique // grid.nx
+            x_idx = idx_1d_unique % grid.nx
+            clusters_per_participating_cell = clusters_per_cell[y_idx, x_idx].astype(np.int32)
             
-            # Can stop here if we don't have any others to assign
-            if n_extra == 0:
-                cluster_array = scipy.sparse.csr_array((data, (row_ind, col_ind)),shape=(self.n_clusters,n_participants))
-                return cluster_array, idx_1d_unique
+            # Parent cell assignments
+            row_ind, col_ind, data = self._build_sparse_assignment(
+                idx_1d, idx_to_col, clusters_per_participating_cell, exclusive
+            )
             
-            # Assign any cells within the hull which do not contain a cluster
-            # NB: idx_1d_extra and idx_1d_unique are both sorted
-            i_unique = 0
-            curr_idx = idx_1d_unique[i_unique]
-            for i_extra in range(n_extra):
-                idx_1d_out = idx_1d_extra[i_extra]
-                while idx_1d_out > curr_idx:
-                    i_unique += 1
-                    curr_idx = idx_1d_unique[i_unique]
-                i_cluster = nn_cluster_idx[i_extra]
-                row_ind.append(i_cluster)
-                col_ind.append(i_unique)
-                data.append(1.0)
-            cluster_array = scipy.sparse.csr_array((data, (row_ind, col_ind)),shape=(self.n_clusters,n_participants))
+            # Handle extra cell assignments
+            if n_extra > 0:
+                extra_row_ind, extra_col_ind, extra_data = self._assign_extra_cells(
+                    nn_cluster_idx, idx_1d_extra, idx_to_col
+                )
+                # Concatenate NumPy arrays directly instead of converting to lists
+                row_ind = np.concatenate([row_ind, extra_row_ind])
+                col_ind = np.concatenate([col_ind, extra_col_ind])
+                data = np.concatenate([data, extra_data])
+            
+            cluster_array = scipy.sparse.csr_array((data, (row_ind, col_ind)), shape=(self.n_clusters, n_participants))
             return cluster_array, idx_1d_unique
         else: 
             # Indicator of which clusters are in which cells
@@ -855,7 +867,7 @@ class aerosol:
             curr_idx = idx_1d_unique[i_unique]
             for i_cluster in sort_order:
                 # We need to know which of the unique indices this corresponds to..
-                idx_1d_out = cluster_parents[i_cluster]
+                idx_1d_out = idx_1d[i_cluster]
                 while idx_1d_out > curr_idx:
                     i_unique += 1
                     curr_idx = idx_1d_unique[i_unique]
@@ -928,6 +940,158 @@ class aerosol:
 
         # Sanity check..
         self.cull_evaporated()
+
+    @staticmethod
+    def _build_index_mapping(idx_1d_unique):
+        """
+        Build mapping from 1D grid indices to column indices.
+        
+        Parameters
+        ----------
+        idx_1d_unique : np.ndarray
+            Array of unique 1D indices for grid cells.
+            
+        Returns
+        -------
+        idx_to_col : np.ndarray
+            Mapping array where idx_to_col[idx] gives the column index.
+        """
+        max_idx = np.max(idx_1d_unique) if len(idx_1d_unique) > 0 else 0
+        idx_to_col = np.full(max_idx + 1, -1, dtype=np.int32)
+        idx_to_col[idx_1d_unique] = np.arange(len(idx_1d_unique), dtype=np.int32)
+        return idx_to_col
+
+    @staticmethod
+    def _build_sparse_assignment(cluster_parents, idx_to_col, clusters_per_cell_counts, exclusive):
+        """
+        Vectorized sparse matrix construction for cluster assignments.
+        
+        Parameters
+        ----------
+        cluster_parents : np.ndarray
+            Array of cluster parent indices.
+        idx_to_col : np.ndarray
+            Pre-computed mapping from 1D index to column index.
+        clusters_per_cell_counts : np.ndarray
+            Array of cluster counts per grid cell.
+        exclusive : bool
+            Whether to use exclusive counting.
+
+        Outputs
+        -------
+        row_ind : np.ndarray
+            Row indices for the sparse matrix.
+        col_ind : np.ndarray
+            Column indices for the sparse matrix.
+        data : np.ndarray
+            Data values for the sparse matrix.
+        """
+
+        # Get final arrays
+        row_ind = np.arange(len(cluster_parents))
+        col_ind = idx_to_col[cluster_parents]
+        
+        # Calculate weights efficiently
+        if exclusive:
+            data = 1.0 / clusters_per_cell_counts[col_ind]
+        else:
+            data = np.ones(len(row_ind), dtype=np.float64)
+        
+        return row_ind, col_ind, data
+
+    def _block_assignment(self, needs_assignment, grid, grid_x, grid_y, yx_scaling):
+        """
+        Block-based assignment of grid cells to nearest clusters.
+        
+        Parameters
+        ----------
+        needs_assignment : np.ndarray
+            Boolean mask of cells needing assignment
+        grid : Grid
+            The computational grid
+        grid_x, grid_y : np.ndarray
+            Meshgrid coordinates
+        yx_scaling : float
+            Scaling factor for y coordinates
+            
+        Returns
+        -------
+        nn_cluster_idx : np.ndarray
+            Nearest cluster indices for each cell needing assignment
+        idx_1d_extra : np.ndarray
+            1D indices of cells needing assignment
+        """
+        # Get 1D indices directly from boolean mask
+        idx_1d_extra = np.flatnonzero(needs_assignment)
+        
+        # Pre-compute constants
+        block_size = self.assignment_block_size
+        half_block = block_size // 2
+        max_blocks_x = (grid.nx + block_size - 1) // block_size
+        
+        # Convert 1D indices to 2D coordinates
+        y_coords_extra = idx_1d_extra // grid.nx
+        x_coords_extra = idx_1d_extra - y_coords_extra * grid.nx  # Faster than modulo
+        
+        # Vectorized block ID calculation
+        block_y_indices = y_coords_extra // block_size
+        block_x_indices = x_coords_extra // block_size
+        block_ids = block_y_indices * max_blocks_x + block_x_indices
+        
+        # Get unique blocks and inverse mapping
+        unique_block_ids, inverse_indices = np.unique(block_ids, return_inverse=True)
+        
+        # Vectorized center coordinate calculation
+        unique_block_y = unique_block_ids // max_blocks_x
+        unique_block_x = unique_block_ids - unique_block_y * max_blocks_x
+        
+        # Compute center coordinates directly from unique block coordinates
+        center_y_coords = np.minimum(unique_block_y * block_size + half_block, grid.ny - 1)
+        center_x_coords = np.minimum(unique_block_x * block_size + half_block, grid.nx - 1)
+        
+        # Coordinate extraction with pre-allocated array
+        xy_centers = np.empty((len(unique_block_y), 2), dtype=np.float64)
+        xy_centers[:, 0] = grid_x[center_y_coords, center_x_coords]
+        xy_centers[:, 1] = grid_y[center_y_coords, center_x_coords] * yx_scaling
+        
+        # Single KDTree query for all unique block centers
+        _, center_nn_cluster_idx = self.tree.query(xy_centers)
+        
+        # Map results back to original cells
+        nn_cluster_idx = center_nn_cluster_idx[inverse_indices]
+        
+        return nn_cluster_idx, idx_1d_extra
+    
+    @staticmethod
+    def _assign_extra_cells(nn_cluster_idx, idx_1d_extra, idx_to_col):
+        """
+        Vectorized assignment of extra cells to nearest clusters.
+        
+        Parameters
+        ----------
+        nn_cluster_idx : np.ndarray
+            Array of nearest neighbor cluster indices.
+        idx_1d_extra : np.ndarray
+            Array of 1D indices for extra cells.
+        idx_to_col : np.ndarray
+            Pre-computed mapping from 1D index to column index.
+
+        Outputs
+        -------
+        row_ind : np.ndarray
+            Row indices for the sparse matrix.
+        col_ind : np.ndarray
+            Column indices for the sparse matrix.
+        data : np.ndarray
+            Data values for the sparse matrix.
+        """
+
+        # Create arrays directly (no manual loop required)
+        row_ind = nn_cluster_idx
+        col_ind = idx_to_col[idx_1d_extra]  
+        data = np.ones(len(nn_cluster_idx), dtype=np.float64)
+        
+        return row_ind, col_ind, data
 
 # Code first draft generated using Gemini Flash 2.5, refined by hand
 import numpy as np
