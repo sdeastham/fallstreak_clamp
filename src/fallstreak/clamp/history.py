@@ -6,12 +6,13 @@ from .grid import grid_obj
 
 class history_data_obj:
     # Object to store data
-    def __init__(self,n_clusters_max = None, gridded_vars = ['iwc','rhi','ndens','r'], store_point_timeseries: bool = False, n_t: int=1000):
+    def __init__(self,n_clusters_max = None, gridded_vars = ['iwc','rhi','ndens','r'], store_point_timeseries: bool = False, n_t: int=1000, rf_method=None):
         # Store the dimensions of arrays which might be extended over time
         self.i_store = 0
         self.n_max = n_t
         self.n_pts = n_clusters_max
-        
+        self.rf_method = rf_method
+
         # Registries of variables with different dimensionalities
         self.vars_1d = [] # 1D vectors which change size over time
         self.vars_2d = [] # 2D arrays which change size over time
@@ -19,6 +20,9 @@ class history_data_obj:
         self.vars_p = [] # Variables with a size of N (points)
         
         self.vars_0d += ['t','n_total','mass','area','segment_length','temperature_offset']
+        if self.rf_method is not None:
+            self.vars_0d += ['rf_sw','rf_lw','rf_net']
+            
         # Only store grid data if we want to store gridded output
         if gridded_vars is not None and len(gridded_vars) > 0:
             self.vars_1d += ['x_edge','y_edge']

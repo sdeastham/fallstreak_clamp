@@ -179,7 +179,7 @@ class simulator_obj:
                  store_point_timeseries: bool=False, met_type: str='arbitrary', nx_max: int=300,
                  gridded_vars = ['iwc','rhi'],check_rhi=False,segment_length=1000.0,
                  vortex_loss_fraction: float=0.0, early_plume_model: early_plume_obj = None,
-                 force_garbage_collection: bool=False):
+                 force_garbage_collection: bool=False, rf_lookup: bool=True):
         if met_type != 'arbitrary':
             raise ValueError('Met type not recognized')
         
@@ -277,6 +277,12 @@ class simulator_obj:
         
         # Do we use different buffer region sizes on left and right?
         self.directional_buffering = True
+
+        # Do we use a lookup table for radiative forcing calculations?
+        self.rf_lookup = rf_lookup
+        if self.rf_lookup:
+            from .radiative_forcing import rf_lookup_obj
+            self.rf_method = rf_lookup_obj()
     
     @property
     def name(self):
@@ -773,7 +779,8 @@ class simulator_obj:
         # Set up the storage object if it doesn't already exist
         if self.history is None:
             n_store = int(np.ceil(n_seconds/dt_store))
-            self.history = history_data_obj(self.aerosol.n_clusters_max,store_point_timeseries=self.store_point_timeseries,gridded_vars=self.gridded_vars,n_t=n_store+1)
+            self.history = history_data_obj(self.aerosol.n_clusters_max,store_point_timeseries=self.store_point_timeseries,
+                                            gridded_vars=self.gridded_vars,n_t=n_store+1,rf_method=self.rf_method if self.rf_lookup else None)
             self.history.store(self.t,self.aerosol,self.met,self.segment_length)
             self.next_store += dt_store
         

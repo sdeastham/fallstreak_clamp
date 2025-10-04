@@ -1,12 +1,9 @@
 # fallstreak package
 from . import clamp
 from . import common
+from .common.filepath import data_directory
 import importlib
 import os
-
-def data_directory():
-    code_dir = importlib.resources.files('fallstreak')
-    return os.path.join(os.path.dirname(os.path.dirname(code_dir)),'data')
 
 def standard_config(config_name='fast_ref_config.yaml',
                     model='CLAMP',return_filename=False):
