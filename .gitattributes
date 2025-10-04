@@ -1,2 +1,5 @@
 *.nc filter=lfs diff=lfs diff=git-lfs
 *.nc4 filter=lfs diff=lfs diff=git-lfs
+data/yang2013_aggregates.nc filter=lfs diff=lfs merge=lfs -text
+data/yang2013_droxtals.nc filter=lfs diff=lfs merge=lfs -text
+data/yang2013_plates.nc filter=lfs diff=lfs merge=lfs -text
