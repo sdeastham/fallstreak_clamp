@@ -537,7 +537,7 @@ class simulator_obj:
             met_opts['rhi_met'] = met_data['rhi'][0,:]
             met_opts['shear_met'] = met_data['shear'][0,:]
             # Copy in the old parameters
-            for key in ['apply_gravity_waves','gw_mean_fluctuation','latitude']:
+            for key in ['apply_gravity_waves','gw_mean_fluctuation','latitude','longitude','t_init']:
                 if key in old_met['arguments']:
                     met_opts[key] = old_met['arguments'][key]
             simulator_config['met']['brunt_vaisala'] = brunt_vaisala

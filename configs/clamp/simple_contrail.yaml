@@ -11,8 +11,10 @@ met:
     updraft_cm_s: 0.0
     horizontal_eddy_diffusivity: 10.0
     latitude: 60.0
+    longitude: 0.0
     apply_gravity_waves: true
     gw_mean_fluctuation: 0.1
+    t_init: "2019-07-01T12:00:00"
 flight:
   soot_ei: 2.8e14
   p_flight: 238.5

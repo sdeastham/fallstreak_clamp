@@ -10,7 +10,7 @@ class met_obj:
     # Assume we are being given a vertical profile, with quantities defined at a series of pressures
     def __init__(self,grid: grid_obj,p_flight,p_met,T_met,rhi_met,shear_met=None,wind_met=None,
                  updraft_cm_s=0.0, t_init: datetime=None, horizontal_eddy_diffusivity: float=10.0,
-                 latitude: float=60.0, brunt_vaisala_frequency: float=0.015, apply_gravity_waves: bool=True,
+                 latitude: float=60.0, longitude: float=0.0, brunt_vaisala_frequency: float=0.015, apply_gravity_waves: bool=True,
                  gw_mean_fluctuation: float=0.1, rng=None):
         
         if isinstance(rng,int) or rng is None:
@@ -30,6 +30,8 @@ class met_obj:
         
         if t_init is None:
             t_init = datetime(2019,1,1,0,0,0)
+        elif isinstance(t_init,str):
+            t_init = datetime.fromisoformat(t_init)
         self.t_init = t_init
         self.t_current = t_init
 
@@ -38,12 +40,13 @@ class met_obj:
         # used during the "aerosol growth" step.
         self.apply_gravity_waves = apply_gravity_waves
         self.T_offset = 0.0
+        self.latitude = latitude
+        self.longitude = longitude
         if apply_gravity_waves:
             # Initialize underlying representation
             self.gw_temperature_tendency = 0.0
             self.gw_autocorrelation_time = 1.0 / brunt_vaisala_frequency
             # Earth's rotational speed is 7.29e-5 rad/s
-            self.coriolis_frequency = 2.0 * 7.2921e-5 * np.sin(latitude * np.pi / 180.0)
             self.gw_mean_fluctuation = gw_mean_fluctuation
             self.gw_forcing_function = self.stochastic_gw_forcing
             self.gw_source = lambda: scipy.stats.laplace.rvs(0.0,self.gw_mean_fluctuation,random_state=self.rng)
@@ -55,6 +58,18 @@ class met_obj:
         self.last_gw_update = t_init
         self.last_gw_draw = t_init
         self.gw_forcing_function(t_init)
+
+    @property
+    def latitude(self):
+        return self.__latitude
+
+    @latitude.setter
+    def latitude(self, val):
+        # Expects latitude to be in degrees
+        self.__latitude = val
+        # f = 2 * Omega * sin(latitude)
+        # Omega = 7.2921e-5 rad/s
+        self.coriolis_frequency = 2.0 * 7.2921e-5 * np.sin(np.radians(val))
 
     @property
     def name(self):

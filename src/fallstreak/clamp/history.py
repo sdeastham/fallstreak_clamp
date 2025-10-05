@@ -21,7 +21,7 @@ class history_data_obj:
         
         self.vars_0d += ['t','n_total','mass','area','segment_length','temperature_offset']
         if self.rf_method is not None:
-            self.vars_0d += ['rf_sw','rf_lw','rf_net','sza','width']
+            self.vars_0d += ['rf_sw','rf_lw','rf_net','sza','width','ef']
 
         # Only store grid data if we want to store gridded output
         if gridded_vars is not None and len(gridded_vars) > 0:
@@ -129,42 +129,76 @@ class history_data_obj:
         loaded_history.i_store = n_valid
         return loaded_history
     
-    def quickplot(self,ax_arr=None,label=None,**kwargs):
+    def quickplot(self,ax_arr=None,label=None,vars=None,**kwargs):
         import matplotlib.pyplot as plt
+        if vars is None:
+            plot_vars = ['n_total','mass','area','segment_length']
+            if self.rf_method is not None:
+                plot_vars += ['rf_sw','rf_lw','rf_net x width','width','sza','ef']
+        else:
+            plot_vars = vars
+        
+        n_plots = len(plot_vars)
+        if n_plots == 1:
+            n_x = 1
+        else:
+            n_x = 2
+        n_y = int(np.ceil(n_plots/n_x))
         if ax_arr is None:
-            f, ax_arr = plt.subplots(2,2,figsize=(15,8))
+            f, ax_arr = plt.subplots(n_y,n_x,figsize=(7*n_x,4*n_y),squeeze=False,sharex=True)
+            if n_plots % n_x != 0:
+                for ax in ax_arr.ravel()[n_plots:]:
+                    ax.set_visible(False)
         else:
             f = ax_arr.ravel()[0].figure
-        plot_vars = ['n_total','mass','area','segment_length']
-        if self.rf_method is not None:
-            plot_vars[-1] = 'rf x width'
+
         t = self.t/3600.0
         for i_var, var in enumerate(plot_vars):
             ax = ax_arr.ravel()[i_var]
-            ax.set_xlim(0,max(t))
+            ax.set_xlim(0,max(max(t),ax.get_xlim()[1]))
             i_y = i_var//2
-            if i_y == 1:
+            if i_y == (n_y-1):
                 ax.set_xlabel('Time, hours')
-            if var == 'rf x width':
-                ax.set_ylabel('RF x width, W m$^{-1}$')
-                ax.axhline(0,color='k',ls='--')
-                ax.plot(t,self.rf_net * self.width,label=label,**kwargs)
+            
+            width_mult = ' x width' in var
+            if width_mult:
+                var_short = var.replace(' x width','')
+                mult = self.width
             else:
-                if var not in self.vars_0d:
-                    ax.set_ylabel(f'{var} [unknown]')
-                    continue
-                ax.plot(t,getattr(self,var),label=label,**kwargs)
-                if var == 'area':
-                    label = 'Area, m$^2$'
-                elif var == 'mass':
-                    label = 'Mass, kg/m'
-                elif var == 'n_total':
-                    label = 'Number, #/m'
-                elif var == 'segment_length':
-                    label = 'Segment length, m'
-                else:
-                    label = var
-                ax.set_ylabel(label)
+                var_short = var
+                mult = 1.0
+            data = getattr(self,var_short) * mult
+
+            if width_mult:
+                if var == 'rf_net':
+                    ax.axhline(0,color='k',ls='--')
+                data *= self.width
+            ax.plot(t,data,label=label,**kwargs)
+            if var_short == 'ef':
+                ylabel = 'Cumulative energy\nforcing, J/m'
+            elif var_short == 'area':
+                ylabel = 'Ice sfc. area, m$^2$'
+            elif var_short == 'mass':
+                ylabel = 'Mass, kg/m'
+            elif var_short == 'n_total':
+                ylabel = 'Number, #/m'
+            elif var_short == 'segment_length':
+                ylabel = 'Segment length, m'
+            elif var_short == 'rf_net':
+                ylabel = 'Net RF, W/m'
+            elif var_short == 'rf_sw':
+                ylabel = 'SW RF, W/m'
+            elif var_short == 'rf_lw':
+                ylabel = 'LW RF, W/m'
+            elif var_short == 'sza':
+                ylabel = 'Solar zenith angle, $^\\circ$'
+            elif var_short == 'width':
+                ylabel = 'Contrail width, m'
+            else:
+                ylabel = var
+            if 'RF' in ylabel and (not width_mult):
+                ylabel += '$^2$'
+            ax.set_ylabel(ylabel)
         return f, ax_arr
 
     @property
@@ -199,12 +233,16 @@ class history_data_obj:
                                                             self.rf_method.rf_from_state(
                                                                 aerosol_pop,met,met.t_init,seconds_since_start=t,
                                                                 sfc_temperature=280.0,sfc_albedo=0.3,
-                                                                lwc_od=0.0,latitude=30.0,longitude=0.0)
+                                                                lwc_od=0.0,latitude=met.latitude,longitude=met.longitude)
             self.rf_sw[i] = rf_sw
             self.rf_lw[i] = rf_lw
             self.rf_net[i] = rf_net
             self.width[i] = layer_width
             self.sza[i] = sza
+            if i > 0:
+                self.ef[i] = self.ef[i-1] + (rf_net * layer_width * (t - self.t[i-1]))
+            else:
+                self.ef[i] = 0.0
 
         grid = met.grid
         # Variable-size 1D variables
@@ -498,7 +536,7 @@ def calculate_layer_average_properties(aerosol_data: aerosol, met_data: met_obj)
 
     # Calculate effective radius in micrometers. Want the area-weighted mean
     surface_area = aerosol_data.surface_area  # m^2 associated with each cluster
-    reff = np.sum(aerosol_data.radius * surface_area) / np.sum(surface_area)
+    reff = 1e6 * np.sum(aerosol_data.radius * surface_area) / np.sum(surface_area)
     cloud_temperature = np.mean(met_data.temperature_sample(aerosol_data.y))
     layer_width = np.max(aerosol_data.y) - np.min(aerosol_data.y)
     layer_depth = xsa / layer_width

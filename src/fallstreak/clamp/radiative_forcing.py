@@ -21,15 +21,23 @@ class rf_lookup_obj:
         self.lut_lw_interpolants = {}
         for shape in shapes:
             self.lut_data[shape] = xr.open_dataset(os.path.join(rf_file_dir,f'yang2013_{shape}.nc'))
+            padded_shape = list(self.lut_data[shape].RE_sol.shape)
+            padded_shape[0] += 1  # Pad the solar zenith angle dimension to avoid extrapolation issues
+            padded_SW = np.zeros(padded_shape)
+            padded_SW[:-1,:,:,:,:,:,:] = self.lut_data[shape].RE_sol.values
+            padded_SW[-1,:,:,:,:,:,:] = 0.0  # At SZA=90, no shortwave radiation (ignoring refraction)
+            padded_sza = np.zeros(padded_shape[0])
+            padded_sza[:-1] = self.lut_data[shape].solar_zenith_angle.values
+            padded_sza[-1] = 90.0
             self.lut_sw_interpolants[shape] = RegularGridInterpolator(
-                (self.lut_data[shape].solar_zenith_angle.values,    
+                (padded_sza,
                  self.lut_data[shape].ice_cloud_temp.values,
                  self.lut_data[shape].surface_albedo.values,
                  self.lut_data[shape].ice_water_content.values,
                  self.lut_data[shape].surface_temperature.values,
                  self.lut_data[shape].crystal_effective_radius.values,
                  self.lut_data[shape].optical_thickness_liquid_water_cloud.values),
-                 self.lut_data[shape].RE_sol.values,
+                 padded_SW,
                  bounds_error=False, fill_value=None)
             self.lut_lw_interpolants[shape] = RegularGridInterpolator(
                 (self.lut_data[shape].solar_zenith_angle.values,    
