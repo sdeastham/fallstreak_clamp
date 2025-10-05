@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from .met_arbitrary import met_obj
 from .aerosol import aerosol
 from .history import calculate_layer_average_properties
+from scipy.interpolate import RegularGridInterpolator
 
 class rf_lookup_obj:
     def __init__(self,rf_file_dir=None,shapes=None):
@@ -16,10 +17,33 @@ class rf_lookup_obj:
 
         # Load the lookup tables
         self.lut_data = {}
+        self.lut_sw_interpolants = {}
+        self.lut_lw_interpolants = {}
         for shape in shapes:
             self.lut_data[shape] = xr.open_dataset(os.path.join(rf_file_dir,f'yang2013_{shape}.nc'))
+            self.lut_sw_interpolants[shape] = RegularGridInterpolator(
+                (self.lut_data[shape].solar_zenith_angle.values,    
+                 self.lut_data[shape].ice_cloud_temp.values,
+                 self.lut_data[shape].surface_albedo.values,
+                 self.lut_data[shape].ice_water_content.values,
+                 self.lut_data[shape].surface_temperature.values,
+                 self.lut_data[shape].crystal_effective_radius.values,
+                 self.lut_data[shape].optical_thickness_liquid_water_cloud.values),
+                 self.lut_data[shape].RE_sol.values,
+                 bounds_error=False, fill_value=None)
+            self.lut_lw_interpolants[shape] = RegularGridInterpolator(
+                (self.lut_data[shape].solar_zenith_angle.values,    
+                 self.lut_data[shape].ice_cloud_temp.values,
+                 self.lut_data[shape].surface_albedo.values,
+                 self.lut_data[shape].ice_water_content.values,
+                 self.lut_data[shape].surface_temperature.values,
+                 self.lut_data[shape].crystal_effective_radius.values,
+                 self.lut_data[shape].optical_thickness_liquid_water_cloud.values),
+                 self.lut_data[shape].RE_tir.values,
+                 bounds_error=False, fill_value=None)
 
-    def calculate_rf(self,iwc,reff,cloud_temperature,sfc_temperature,albedo,lwc_od=0.0,shape='droxtals',sza=60.0):
+
+    def calculate_rf(self,iwc,reff,cloud_temperature,sfc_temperature,albedo,lwc_od=0.0,shape='droxtals',sza=60.0,use_nn=False):
         """
         Calculate the radiative forcing for a given set of atmospheric and cloud properties.
         
@@ -32,6 +56,7 @@ class rf_lookup_obj:
         - sfc_temperature: Surface temperature in Kelvin
         - albedo: Surface albedo, between 0 and 1
         - lwc_od: Below-contrail liquid water cloud optical thickness at 550 nm (default is 0.0)
+        - use_nn: Whether to use nearest-neighbor interpolation (default is False, which uses linear interpolation)
         
         Returns:
         - rf_sw: Shortwave radiative forcing in W/m^2
@@ -44,18 +69,24 @@ class rf_lookup_obj:
         
         lut = self.lut_data[shape]
         
-        # Find nearest indices for all dimensions
-        sza_idx = np.abs(lut.solar_zenith_angle.values - np.abs(sza)).argmin()
-        iwc_idx = np.abs(lut.ice_water_content.values - iwc).argmin()
-        reff_idx = np.abs(lut.crystal_effective_radius.values - reff).argmin()
-        cloud_temperature_idx = np.abs(lut.ice_cloud_temp.values - cloud_temperature).argmin()
-        albedo_idx = np.abs(lut.surface_albedo.values - albedo).argmin()
-        sfc_temperature_idx = np.abs(lut.surface_temperature.values - sfc_temperature).argmin()
-        lwc_idx = np.abs(lut.optical_thickness_liquid_water_cloud.values - lwc_od).argmin()
+        if use_nn:
+            # Find nearest indices for all dimensions
+            sza_idx = np.abs(lut.solar_zenith_angle.values - np.abs(sza)).argmin()
+            iwc_idx = np.abs(lut.ice_water_content.values - iwc).argmin()
+            reff_idx = np.abs(lut.crystal_effective_radius.values - reff).argmin()
+            cloud_temperature_idx = np.abs(lut.ice_cloud_temp.values - cloud_temperature).argmin()
+            albedo_idx = np.abs(lut.surface_albedo.values - albedo).argmin()
+            sfc_temperature_idx = np.abs(lut.surface_temperature.values - sfc_temperature).argmin()
+            lwc_idx = np.abs(lut.optical_thickness_liquid_water_cloud.values - lwc_od).argmin()
 
-        # Extract the radiative effect of the cloud. Positive means warming, negative means cooling.
-        rf_sw = lut.RE_sol[sza_idx, cloud_temperature_idx, albedo_idx, iwc_idx, sfc_temperature_idx, reff_idx, lwc_idx].values.item() if sza < 90 else 0.0
-        rf_lw = lut.RE_tir[sza_idx, cloud_temperature_idx, albedo_idx, iwc_idx, sfc_temperature_idx, reff_idx, lwc_idx].values.item()
+            # Extract the radiative effect of the cloud. Positive means warming, negative means cooling.
+            rf_sw = lut.RE_sol[sza_idx, cloud_temperature_idx, albedo_idx, iwc_idx, sfc_temperature_idx, reff_idx, lwc_idx].values.item() if sza < 90 else 0.0
+            rf_lw = lut.RE_tir[sza_idx, cloud_temperature_idx, albedo_idx, iwc_idx, sfc_temperature_idx, reff_idx, lwc_idx].values.item()
+        else:
+            # Prepare the input for interpolation
+            point = np.array([[np.clip(np.abs(sza), 0, 90), cloud_temperature, albedo, iwc, sfc_temperature, reff, lwc_od]])
+            rf_sw = self.lut_sw_interpolants[shape](point).item() if sza < 90 else 0.0
+            rf_lw = self.lut_lw_interpolants[shape](point).item()
         rf_net = rf_sw + rf_lw
         
         return rf_sw, rf_lw, rf_net

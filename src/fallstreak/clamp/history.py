@@ -137,18 +137,34 @@ class history_data_obj:
             f = ax_arr.ravel()[0].figure
         plot_vars = ['n_total','mass','area','segment_length']
         if self.rf_method is not None:
-            plot_vars[-1] = 'rf_net'
+            plot_vars[-1] = 'rf x width'
         t = self.t/3600.0
         for i_var, var in enumerate(plot_vars):
             ax = ax_arr.ravel()[i_var]
-            ax.set_ylabel(var)
             ax.set_xlim(0,max(t))
             i_y = i_var//2
             if i_y == 1:
                 ax.set_xlabel('Time, hours')
-            if var not in self.vars_0d:
-                continue
-            ax.plot(t,getattr(self,var),label=label,**kwargs)
+            if var == 'rf x width':
+                ax.set_ylabel('RF x width, W m$^{-1}$')
+                ax.axhline(0,color='k',ls='--')
+                ax.plot(t,self.rf_net * self.width,label=label,**kwargs)
+            else:
+                if var not in self.vars_0d:
+                    ax.set_ylabel(f'{var} [unknown]')
+                    continue
+                ax.plot(t,getattr(self,var),label=label,**kwargs)
+                if var == 'area':
+                    label = 'Area, m$^2$'
+                elif var == 'mass':
+                    label = 'Mass, kg/m'
+                elif var == 'n_total':
+                    label = 'Number, #/m'
+                elif var == 'segment_length':
+                    label = 'Segment length, m'
+                else:
+                    label = var
+                ax.set_ylabel(label)
         return f, ax_arr
 
     @property
