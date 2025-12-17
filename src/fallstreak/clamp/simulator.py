@@ -201,6 +201,13 @@ class simulator_obj:
             seed_list = seed_sequence.spawn(2)
             self.met_rng = np.random.default_rng(seed_list[0])
             self.aerosol_rng = np.random.default_rng(seed_list[1])
+        elif isinstance(rng_seed,np.random.bit_generator.SeedSequence):
+            # Undocumented - can pass a seed sequence (we do not know the original seed)
+            # For example, pass np.random.SeedSequence(seed) as the rng_seed value.
+            self.rng_seed = None
+            seed_list = rng_seed.spawn(2)
+            self.met_rng = np.random.default_rng(seed_list[0])
+            self.aerosol_rng = np.random.default_rng(seed_list[1])
         elif isinstance(rng_seed,np.random.Generator):
             # Undocumented - can pass an rng directly to the simulator
             # Not advisable! Means that met and aerosol both draw from the same RNG
@@ -472,18 +479,30 @@ class simulator_obj:
         y_range -- range of the y-axis, meters
         verbose -- whether to print out information about the simulation
         '''
+        original_rng_seed = None
         if isinstance(simulator_config, list):
+            # Extract the original RNG seed before the deepcopy
+            for config_add in simulator_config:
+                if 'simulator' in config_add.keys() and 'rng_seed' in config_add['simulator'].keys():
+                    original_rng_seed = config_add['simulator']['rng_seed']
+
             # Merge the list of configurations into a single dictionary
             simulator_config_list = copy.deepcopy(simulator_config)
             simulator_config = simulator_config_list[0]
             for config_add in simulator_config_list[1:]:
                 merge(simulator_config, config_add)
+
         elif isinstance(simulator_config, dict):
-            # Make a copy so that we do not modify the original
+            # Make a copy so that we do not modify the original (except the RNG!)
+            if 'simulator' in simulator_config.keys() and 'rng_seed' in simulator_config['simulator'].keys():
+                original_rng_seed = simulator_config['simulator']['rng_seed']
             simulator_config = copy.deepcopy(simulator_config)
         else:
             raise ValueError('Invalid simulator configuration provided. Must be a dictionary or a list of dictionaries.')
         
+        # The RNG is special - we need the original element, because the user might pass a seed sequence or RNG directly
+        simulator_config['simulator']['rng_seed'] = original_rng_seed
+
         # Unpack the options
         flight_opts = simulator_config['flight']
         met_opts    = simulator_config['met']['arguments']
