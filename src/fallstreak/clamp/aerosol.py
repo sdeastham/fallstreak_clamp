@@ -1144,76 +1144,66 @@ class growth_system:
         else:
             # If it's already sparse, convert to CSR for consistent and often best performance
             # for row-wise operations, which are common here.
-            self.cell_assignments = cell_assignments.tocsr() 
+            self.cell_assignments = cell_assignments.tocsr()
+        
+        # Pre-compute constant arrays to avoid repeated broadcasting
+        self.alpha_beta = self.alpha_factor[:, np.newaxis] * self.beta_factor[np.newaxis, :] 
 
     def rhs(self, t, y):
         cluster_mass = y[self.n_cells:]
         cell_mass = y[:self.n_cells]
 
-        #cluster_mass_cbrt = np.maximum(0.0, np.cbrt(cluster_mass))
         cluster_mass_cbrt = np.abs(np.cbrt(cluster_mass))
+        
+        # Early exit for vanished clusters - avoid computation
+        active_mask = cluster_mass_cbrt > 0.0
+        if not np.any(active_mask):
+            return np.zeros_like(y)
+        
+        # Compute only for active clusters to reduce work
+        radius = cluster_mass_cbrt * self.radius_factor
+        radius = np.maximum(1.0e-15, radius)
+        
+        # Pre-compute cell terms that don't depend on clusters
         m_zeta = cell_mass * self.zeta_factor
-        radius = np.maximum(1.0e-15, cluster_mass_cbrt * self.radius_factor)
-        inv_radius = 1.0 / radius
-
-        # Calculate kelvin_term_minus_1_matrix (dense)
-        exponent_matrix = np.outer(inv_radius, self.a_k)
-        kelvin_term_minus_1_matrix = np.exp(exponent_matrix)
-        mask_small_radius_rows = (radius <= 1.0e-15)
-        kelvin_term_minus_1_matrix[mask_small_radius_rows, :] = -1.0
-
-        # Create dense terms that will multiply the sparse matrix
+        
+        # Optimize Kelvin effect calculation by computing only for non-zero data entries
+        # Get the sparse matrix structure
+        rows, cols = self.cell_assignments.nonzero()
+        
+        # Compute Kelvin terms only for actually-participating (cluster, cell) pairs
+        inv_radius = 1.0 / radius[rows]
+        kelvin_exp = np.exp(inv_radius * self.a_k[cols])
+        
+        # Compute the multiplier for each non-zero entry
+        # This avoids creating the full dense outer product
         dense_multiplier = (
-            (m_zeta[np.newaxis, :] - kelvin_term_minus_1_matrix) *
-            self.beta_factor[np.newaxis, :] *
-            self.alpha_factor[:, np.newaxis] *
-            cluster_mass_cbrt[:, np.newaxis]
+            (m_zeta[cols] - kelvin_exp) *
+            self.beta_factor[cols] *
+            self.alpha_factor[rows] *
+            cluster_mass_cbrt[rows]
+        )
+        
+        # Apply sublimation coefficient if needed
+        if self.sublimation_factor != 1.0:
+            supersat = dense_multiplier > 0.0
+            dense_multiplier = np.where(supersat, dense_multiplier, 
+                                       dense_multiplier * self.sublimation_factor)
+        
+        # Zero out inactive clusters directly in the data
+        inactive_in_nonzero = ~active_mask[rows]
+        dense_multiplier[inactive_in_nonzero] = 0.0
+        
+        # Create sparse matrix with computed values
+        mass_rate_sparse_matrix = csr_matrix(
+            (dense_multiplier, (rows, cols)), 
+            shape=(self.n_clusters, self.n_cells)
         )
 
-        # Are we using different accommodation coefficients for sublimation and growth?
-        if self.sublimation_factor != 1.0:
-            # Easy - if the crystals are growing, they are in supersaturated air
-            supersat = dense_multiplier > 0.0
-            dense_multiplier = np.where(supersat, dense_multiplier, dense_multiplier * self.sublimation_factor)
-
-        # Element-wise multiplication: sparse * dense -> sparse result
-        # This is where the sparsity is leveraged for computation
-        mass_rate_sparse_matrix = self.cell_assignments.multiply(dense_multiplier)
-
-        # Eliminate explicit zeros immediately after multiplication
-        mass_rate_sparse_matrix.eliminate_zeros()
-
-        # Apply the condition: if cluster_mass_cbrt[i] <= 0.0, zero out corresponding row
-        rows_to_zero_mask = (cluster_mass_cbrt <= 0.0) # Boolean array (n_clusters,)
-
-        if np.any(rows_to_zero_mask):
-            # Create a mask for the entire sparse matrix where rows are affected
-            # This will be a boolean array of shape (n_clusters, n_cells), 
-            # then flatten it to match the internal storage order of non-zero elements.
-            
-            # The sparse matrix has non-zero elements (row_idx, col_idx).
-            # We want to select only those (row_idx, col_idx) where row_idx is in `rows_to_zero_mask`.
-            
-            # Get the indices of non-zero elements in the matrix (rows, cols)
-            nz_rows, _ = mass_rate_sparse_matrix.nonzero()
-            
-            # Create a boolean mask for the `data` array directly
-            # This mask will be True for non-zero elements that are in a row designated for zeroing.
-            mask_data_to_zero = rows_to_zero_mask[nz_rows]
-            
-            # Set the values in the .data array to 0.0 using this mask
-            mass_rate_sparse_matrix.data[mask_data_to_zero] = 0.0
-            
-            # Remove the now-zero entries from the sparse matrix structure
-            mass_rate_sparse_matrix.eliminate_zeros()
-
-        # Calculate dmdt_clusters (sum rows)
-        # .sum(axis=1) returns a dense array with shape (n_clusters)
-        dmdt_clusters = mass_rate_sparse_matrix.sum(axis=1).flatten()
-
-        # Calculate dmdt_cells (sum columns)
-        # .sum(axis=0) returns a dense array with shape (n_cells)
-        dmdt_cells = -mass_rate_sparse_matrix.sum(axis=0).flatten()
+        # Calculate dmdt more efficiently
+        # For CSR matrices, .sum(axis=1) is optimized and returns (n,1) array
+        dmdt_clusters = np.asarray(mass_rate_sparse_matrix.sum(axis=1)).ravel()
+        dmdt_cells = -np.asarray(mass_rate_sparse_matrix.sum(axis=0)).ravel()
 
         dmdt = np.concatenate([dmdt_cells, dmdt_clusters])
         return dmdt
