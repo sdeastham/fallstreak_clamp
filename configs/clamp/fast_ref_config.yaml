@@ -35,3 +35,5 @@ aerosol:
   y_boundary: -.inf
   assignment_block_size: 3
   use_block_assignment: true
+  deposition_coefficient: 0.5
+  sublimation_coefficient: 0.5

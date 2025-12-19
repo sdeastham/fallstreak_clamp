@@ -33,4 +33,6 @@ aerosol:
   n_clusters: 2000
   mesh_init: false
   y_boundary: -.inf
+  deposition_coefficient: 0.5
+  sublimation_coefficient: 0.5
 

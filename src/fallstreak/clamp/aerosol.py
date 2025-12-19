@@ -18,7 +18,8 @@ class aerosol:
                  y_boundary=-np.inf,rng=None,kelvin_effect=False,allow_settling=True,mesh_init=False,
                  n_clusters_max=1e5,habit='droxtal',ode_solver='RK23',ode_atol=None,ode_rtol=None,
                  ode_max_step=None,assignment_approach: int=2,yx_scaling: float=5.0,
-                 diffuse_ice: bool=True, assignment_block_size: int=3, use_block_assignment: bool=True, **kwargs):
+                 diffuse_ice: bool=True, assignment_block_size: int=3, use_block_assignment: bool=True,
+                 deposition_coefficient=0.5,sublimation_coefficient=0.5,**kwargs):
         # Kelvin effect is off for most of the simulation as it matters most:
         #  a) during vortex sinking; and
         #  b) when particles compete in late contrail life.
@@ -136,6 +137,10 @@ class aerosol:
         self.use_block_assignment = use_block_assignment
         if self.assignment_block_size == 1: # Block size of 1 is the same as not using block assignment
             self.use_block_assignment = False
+        
+        # Deposition and sublimation coefficients (accommodation coefficients)
+        self.deposition_coefficient = deposition_coefficient
+        self.sublimation_coefficient = sublimation_coefficient
 
         # Clear pre-calculated quantities
         self.clear()
@@ -152,7 +157,8 @@ class aerosol:
         for key in ['allow_settling','allow_negative_values','yx_scaling','ode_atol','ode_rtol',
                     'ode_max_step','ode_modifiers','ode_solver','assignment_approach','habit',
                     'velocity_calculation','n_clusters','mesh_init','y_boundary','kelvin_effect',
-                    'assignment_block_size','use_block_assignment']:
+                    'assignment_block_size','use_block_assignment','deposition_coefficient',
+                    'sublimation_coefficient']:
             config[key] = getattr(self,key)
         return config
     
@@ -349,7 +355,7 @@ class aerosol:
         return new_cluster_mass, water_change
     
     @staticmethod
-    def calc_growth_rate_prefactors(p,T,e_sat,kelvin_effect,alpha=0.5):
+    def calc_growth_rate_prefactors(p,T,e_sat,kelvin_effect):
         # Calculate the prefactors for crystal growth rate based on
         # quantities which will remain constant over the course of a
         # single time step. Returns two quantities:
@@ -390,7 +396,9 @@ class aerosol:
         # a_k is a critical radius, and used to adjust the effective supersaturation:
         #kelvin_term = np.where(radius > 1.0e-15,1.0 - np.exp(a_k/radius),0.0)
         #supersaturation = supersaturation + kelvin_term
-        return alpha * 4.0 * np.pi / (fki + fdi), a_k
+        # The accommodation coefficient is NOT included here, so that it
+        # can be applied later as a function of other variables if desired.
+        return 4.0 * np.pi / (fki + fdi), a_k
     
     # Vectors of the x and y indices corresponding to the current cluster centroid locations
     def x_idx(self,grid):
@@ -618,7 +626,12 @@ class aerosol:
             #rhi_cells = met.relative_humidity_ice.flat[idx_1d_unique] # Fraction - not used
         
         # Calculate the unchanged prefactors which can be reused for every re-evaluation
-        growth_prefactor, a_k = self.calc_growth_rate_prefactors(p_cells,T_cells,e_sat_cells,self.kelvin_effect,alpha=0.5) # f_j, Mx1
+        alpha_growth = self.deposition_coefficient
+        alpha_sublimation = self.sublimation_coefficient
+        growth_prefactor, a_k = self.calc_growth_rate_prefactors(p_cells,T_cells,e_sat_cells,self.kelvin_effect) # f_j, Mx1
+        # Allow for different accommodation coefficients for sublimation vs growth
+        growth_prefactor *= alpha_growth
+        sublimation_factor = alpha_sublimation / alpha_growth
         
         area_1d = grid.area.ravel()[idx_1d_unique]    
         
@@ -643,7 +656,7 @@ class aerosol:
         
         if self.kelvin_effect:
             growth_sys = growth_system(n_cells,self.n_clusters,alpha_factor,beta_factor,zeta_factor,
-                                       a_k,radius_factor,cell_assignments)
+                                       a_k,radius_factor,cell_assignments,sublimation_factor)
             rhs = growth_sys.rhs
         else:
             def rhs(t,y):
@@ -670,9 +683,19 @@ class aerosol:
                 bmz = beta_zeta * cell_mass
                 # Rate of change of CLUSTER mass (not crystal mass!) per second
                 dmdt_clusters = alpha_factor * cluster_mass_cbrt * ((cell_assignments @ bmz) - B_factor)
+
+                # Are we using different accommodation coefficients for sublimation and growth?
+                if alpha_sublimation != alpha_growth:
+                    # Easy - if the crystals are growing, they are in supersaturated air
+                    supersat = dmdt_clusters > 0.0
+                    alpha_vec = np.where(supersat,1.0,sublimation_factor)
+                    dmdt_clusters *= alpha_vec
+                else:
+                    alpha_vec = 1.0
+
                 # Rate of change of cell water mass per second
                 dmdt_cells = beta_factor * (1.0 - cell_mass * zeta_factor) * (cell_assignments.transpose() @ 
-                                                                                    (alpha_factor*cluster_mass_cbrt))
+                                                                                    (alpha_vec*alpha_factor*cluster_mass_cbrt))
                 dmdt = np.concatenate([dmdt_cells,dmdt_clusters])
                 return dmdt
             
@@ -1105,7 +1128,7 @@ from scipy.sparse import csr_matrix, issparse
 # This allows the problem to be solved including the Kelvin effect. However, that does end up being about an order
 # of magnitude slower!
 class growth_system:
-    def __init__(self, n_cells, n_clusters, alpha_factor, beta_factor, zeta_factor, a_k, radius_factor, cell_assignments):
+    def __init__(self, n_cells, n_clusters, alpha_factor, beta_factor, zeta_factor, a_k, radius_factor, cell_assignments, sublimation_factor):
         self.n_cells = n_cells
         self.n_clusters = n_clusters
         self.alpha_factor = alpha_factor
@@ -1113,6 +1136,7 @@ class growth_system:
         self.zeta_factor = zeta_factor
         self.a_k = a_k
         self.radius_factor = radius_factor
+        self.sublimation_factor = sublimation_factor
         
         # Ensure cell_assignments is a CSR sparse matrix
         if not issparse(cell_assignments):
@@ -1145,6 +1169,12 @@ class growth_system:
             self.alpha_factor[:, np.newaxis] *
             cluster_mass_cbrt[:, np.newaxis]
         )
+
+        # Are we using different accommodation coefficients for sublimation and growth?
+        if self.sublimation_factor != 1.0:
+            # Easy - if the crystals are growing, they are in supersaturated air
+            supersat = dense_multiplier > 0.0
+            dense_multiplier = np.where(supersat, dense_multiplier, dense_multiplier * self.sublimation_factor)
 
         # Element-wise multiplication: sparse * dense -> sparse result
         # This is where the sparsity is leveraged for computation
