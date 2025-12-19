@@ -659,45 +659,11 @@ class aerosol:
                                        a_k,radius_factor,cell_assignments,sublimation_factor)
             rhs = growth_sys.rhs
         else:
-            def rhs(t,y):
-                # Calculate the rate of change of cell and cluster water mass in kg/s
-                cluster_mass = y[n_cells:] # kg per cluster
-                cell_mass = y[:n_cells] # kg per cell
-                # If the cluster mass has gone negative that's not necessarily fatal, but you
-                # end up with a non-physical source term. Using the absolute value ensures that
-                # overshoot past zero results in mass being (proportionately) transferred
-                # Any remaining mass deficit will be taken from the cell mass afterwards.
-                cluster_mass_cbrt = np.abs(np.cbrt(cluster_mass))
-
-                # If the negative radius is allowed, you get the following:
-                # -ve radius, subsat   --> dmdt cluster +ve, dmdt cell -ve << PROBLEM - DIVERGENT
-                # -ve radius, supersat --> dmdt cluster -ve, dmdt cell +ve << PROBLEM - DIVERGENT
-                # +ve radius, subsat   --> dmdt cluster -ve, dmdt cell +ve
-                # +ve radius, supersat --> dmdt cluster +ve, dmdt cell -ve
-
-                # By forcing use of the absolute radii, subsaturation still results in "shrinkage"
-                # but more importantly supersaturation can result in recovery of a cluster. This is
-                # important when a cluster is transiently forced below zero mass by an excessive
-                # time step length!
-                
-                bmz = beta_zeta * cell_mass
-                # Rate of change of CLUSTER mass (not crystal mass!) per second
-                dmdt_clusters = alpha_factor * cluster_mass_cbrt * ((cell_assignments @ bmz) - B_factor)
-
-                # Are we using different accommodation coefficients for sublimation and growth?
-                if alpha_sublimation != alpha_growth:
-                    # Easy - if the crystals are growing, they are in supersaturated air
-                    supersat = dmdt_clusters > 0.0
-                    alpha_vec = np.where(supersat,1.0,sublimation_factor)
-                    dmdt_clusters *= alpha_vec
-                else:
-                    alpha_vec = 1.0
-
-                # Rate of change of cell water mass per second
-                dmdt_cells = beta_factor * (1.0 - cell_mass * zeta_factor) * (cell_assignments.transpose() @ 
-                                                                                    (alpha_vec*alpha_factor*cluster_mass_cbrt))
-                dmdt = np.concatenate([dmdt_cells,dmdt_clusters])
-                return dmdt
+            # Use optimized class-based approach for non-Kelvin case too
+            growth_sys = growth_system_no_kelvin(n_cells, self.n_clusters, alpha_factor, beta_factor,
+                                                  zeta_factor, B_factor, beta_zeta, cell_assignments,
+                                                  sublimation_factor)
+            rhs = growth_sys.rhs
             
         solver_args = {}
         
@@ -1124,6 +1090,70 @@ class aerosol:
 # Code first draft generated using Gemini Flash 2.5, refined by hand
 import numpy as np
 from scipy.sparse import csr_matrix, issparse
+
+# Optimized growth system without Kelvin effect
+class growth_system_no_kelvin:
+    def __init__(self, n_cells, n_clusters, alpha_factor, beta_factor, zeta_factor, B_factor, 
+                 beta_zeta, cell_assignments, sublimation_factor):
+        self.n_cells = n_cells
+        self.n_clusters = n_clusters
+        self.alpha_factor = alpha_factor
+        self.beta_factor = beta_factor
+        self.zeta_factor = zeta_factor
+        self.B_factor = B_factor
+        self.beta_zeta = beta_zeta
+        self.sublimation_factor = sublimation_factor
+        self.use_sublimation_coeff = (sublimation_factor != 1.0)
+        
+        # Ensure cell_assignments is CSR for efficient operations
+        if not issparse(cell_assignments):
+            self.cell_assignments = csr_matrix(cell_assignments)
+        else:
+            self.cell_assignments = cell_assignments.tocsr()
+        
+        # Cache transpose for efficient column operations
+        self.cell_assignments_T = self.cell_assignments.transpose().tocsr()
+        
+        # Pre-compute constant factor
+        self.beta_one_minus_zeta = self.beta_factor  # Will be multiplied by (1 - cell_mass * zeta_factor)
+        self.alpha_factor_broadcast = self.alpha_factor  # For reuse
+
+    def rhs(self, t, y):
+        # Extract state variables
+        cell_mass = y[:self.n_cells]
+        cluster_mass = y[self.n_cells:]
+        
+        # Compute cluster mass cube root (using absolute value for stability)
+        cluster_mass_cbrt = np.abs(np.cbrt(cluster_mass))
+        
+        # Calculate cluster growth rate
+        # bmz = beta_zeta * cell_mass (avoid creating intermediate array name)
+        dmdt_clusters = self.alpha_factor * cluster_mass_cbrt * (
+            (self.cell_assignments @ (self.beta_zeta * cell_mass)) - self.B_factor
+        )
+        
+        # Apply sublimation coefficient if different from deposition coefficient
+        if self.use_sublimation_coeff:
+            # Apply sublimation factor only where crystals are shrinking (dmdt < 0)
+            alpha_vec = np.where(dmdt_clusters > 0.0, 1.0, self.sublimation_factor)
+            dmdt_clusters *= alpha_vec
+            # Pre-compute for cell calculation
+            cluster_contribution = alpha_vec * self.alpha_factor * cluster_mass_cbrt
+        else:
+            # No sublimation correction needed
+            cluster_contribution = self.alpha_factor * cluster_mass_cbrt
+        
+        # Calculate cell water mass change
+        # Optimize: (1.0 - cell_mass * zeta_factor) in-place
+        cell_factor = 1.0 - cell_mass * self.zeta_factor
+        dmdt_cells = self.beta_factor * cell_factor * (
+            self.cell_assignments_T @ cluster_contribution
+        )
+        
+        # Concatenate results
+        dmdt = np.concatenate([dmdt_cells, dmdt_clusters])
+        return dmdt
+
 
 # This allows the problem to be solved including the Kelvin effect. However, that does end up being about an order
 # of magnitude slower!
