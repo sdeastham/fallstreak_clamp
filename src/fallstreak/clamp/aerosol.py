@@ -382,14 +382,11 @@ class aerosol:
         # For Kelvin effect calculations
         # Don't waste cycles on this calculation if not necessary
         if kelvin_effect:
-            # Defined in http://www.atmos-chem-phys.net/20/3209/2020/
-            T_critical = 647.096 # K
-            mu = 1.256 # universal critical exponent
-            B = 0.2358 # N/m
-            b = -0.625 # unitless
+            # Using Hale and Plummer (1974) (Molecular model for ice clusters in a supersaturated vapor")
+            # as per Lewellen (2012). Values should be ~100 mJ/m2 at 273.15 K.
+            # Converting from erg/cm2 to J/m2: multiply by 1e-3
+            surface_tension = (141.0 - (0.15 * T)) * 1.0e-3
             rho_ice = 997.0 # kg/m3
-            tau = 1.0 - (T/T_critical)
-            surface_tension = B*np.power(tau,mu)*(1.0 + b*tau)
             a_k = 2.0 * surface_tension / (rho_ice * R_water * T)
         else:
             a_k = np.zeros(p.shape)
