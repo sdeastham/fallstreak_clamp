@@ -120,7 +120,7 @@ def heymsfield_fall_speed(T,dyn_visc,mass,max_radius,air_density,aspect_ratio,de
     # The max_radius is NOT the effective radius. It is instead the maximum dimension
     # of the particle's projection normal to the direction of fall
     best_number = air_density * 8.0 * mass * g0 / (dyn_visc * dyn_visc * np.pi * np.sqrt(aspect_ratio))
-    re_factor = np.sqrt(1.0 + (4.0 * np.sqrt(best_number)/(detlta_0*delta_0*np.sqrt(C_0)))) - 1.0
+    re_factor = np.sqrt(1.0 + (4.0 * np.sqrt(best_number)/(delta_0*delta_0*np.sqrt(C_0)))) - 1.0
     reynolds_number = (delta_0*delta_0/4.0) * re_factor * re_factor
     return dyn_visc * reynolds_number / (air_density * 2.0 * max_radius)
 
