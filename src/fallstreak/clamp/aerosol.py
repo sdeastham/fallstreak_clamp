@@ -1200,6 +1200,9 @@ class growth_system:
         
         # Compute Kelvin terms only for actually-participating (cluster, cell) pairs
         inv_radius = 1.0 / radius[rows]
+        # Slightly faster to approximate the exponential as 1 + (a_k/r), as per
+        # Lewellen (2012), however by default we use the exact expression.
+        #kelvin_exp = 1.0 + (inv_radius * self.a_k[cols])
         kelvin_exp = np.exp(inv_radius * self.a_k[cols])
         
         # Compute the multiplier for each non-zero entry
