@@ -222,7 +222,7 @@ class aerosol:
     
     # Methods
     def calc_fall_speed(self,met):
-        T = met.temperature_sample(self.y)
+        T = met.adjusted_temperature_sample(self.y,include_gw_offset=True)
         rho = met.density_sample(self.y,T=T,p=None)
         dyn_visc = met.viscosity_sample(self.y,T)
         if self.velocity_calculation == self.id_stokes:
@@ -615,7 +615,7 @@ class aerosol:
         x_idx = idx_1d_unique - (grid.nx * y_idx)
         y_cells = grid.y_mid[y_idx]
         p_cells = met.p_mid_2D.ravel()[idx_1d_unique] # hPa
-        T_cells = met.adjusted_temperature_sample(y_cells) # K
+        T_cells = met.adjusted_temperature_sample(y_cells,include_gw_offset=True) # K
         if met.apply_gravity_waves:
             e_sat_cells = 0.01 * atm_physics.p_sat_ice(T_cells)
         else:

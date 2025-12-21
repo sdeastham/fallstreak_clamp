@@ -6,6 +6,10 @@ from ..common import atmos_isa_mini as isa # International Standard Atmosphere
 from datetime import datetime, timedelta
 import scipy.stats
 
+# Ratio of heat constants
+gamma_dry_air = 1.4
+gamma_minus_one_over_gamma = (gamma_dry_air-1.0)/gamma_dry_air
+
 class met_obj:
     # Assume we are being given a vertical profile, with quantities defined at a series of pressures
     def __init__(self,grid: grid_obj,p_flight,p_met,T_met,rhi_met,shear_met=None,wind_met=None,
@@ -17,6 +21,14 @@ class met_obj:
             self.rng = np.random.default_rng(rng)
         else:
             self.rng = rng
+
+        # When handling updrafts, we need to keep track of how far we've travelled vertically
+        # This is necessary because we want to sample from the original temperature profile
+        self.vertical_offset = 0.0
+        # The temperature offset needs to be a vector of offsets, to be
+        # applied to the meteorological data
+        self.T_offset_updraft = np.zeros_like(T_met)
+        self.T_offset_gravity_waves = 0.0
 
         # Allocate an altitude to each met data point
         self.p_ref = p_flight # hPa
@@ -39,7 +51,6 @@ class met_obj:
         # This is implemented as a temperature offset which is only
         # used during the "aerosol growth" step.
         self.apply_gravity_waves = apply_gravity_waves
-        self.T_offset = 0.0
         self.latitude = latitude
         self.longitude = longitude
         if apply_gravity_waves:
@@ -83,8 +94,20 @@ class met_obj:
         config = {'met_type': 'arbitrary'}
         return config
     
-    def adjusted_temperature_sample(self,y):
-        return self.temperature_sample(y) + self.T_offset
+    def adjusted_temperature_sample(self,y,include_gw_offset=False):
+        # If the entire domain has travelled upwards by (say) 100 m, and we are using
+        # the approach where temperature is fixed with altitude relative to the emission
+        # point but changed by adiabatic compression, we need to keep track of this offset.
+        # This takes two parts:
+        # 1. We remove the vertical travel distance. This gives us the original altitude relative to the emission point.
+        # 2. We add the temperature offset due to vertical advection.
+        # The adjustment for gravity waves should be included when (eg) modifying growth rates of ice crystals, but not
+        # when calculating state variables like density and viscosity. This is because we haven't included treatment
+        # to deal with the relationship between GW-induced temperature changes and pressure.
+        if include_gw_offset:
+            return np.interp(y - self.vertical_offset,self.y_met,self.T_met + self.T_offset_updraft + self.T_offset_gravity_waves)
+        else:
+            return np.interp(y - self.vertical_offset,self.y_met,self.T_met + self.T_offset_updraft)
 
     def stochastic_gw_forcing(self, t: datetime):
         # Kärcher and Podglajen (2019) stochastic representation
@@ -93,9 +116,9 @@ class met_obj:
         dt = timedelta(seconds=dt_seconds)
         while (self.last_gw_update + dt) < t:
             self.fluctuation_magnitude = self.gw_source()
-            tendency = (self.coriolis_frequency * self.T_offset + 10.0e-3 * self.fluctuation_magnitude)/(1.0 + self.coriolis_frequency*dt_seconds)
+            tendency = (self.coriolis_frequency * self.T_offset_gravity_waves + 10.0e-3 * self.fluctuation_magnitude)/(1.0 + self.coriolis_frequency*dt_seconds)
             T_update = -1.0 * dt_seconds * tendency
-            self.T_offset += T_update
+            self.T_offset_gravity_waves += T_update
             self.last_gw_update += dt
         #print(f'\n {self.gw_mean_fluctuation:.2f} ms-1/{self.coriolis_frequency:.5f} rad s-1/{self.T_offset:.2f} K')
 
@@ -337,6 +360,36 @@ class met_obj:
         self.__rhi = None
 
     def apply_updraft(self,dt):
+        # Apply the updraft as a change in temperature and pressure on the existing grid
+        old_molec_density = self.air_molec_density_2D.copy()
+        # Total pressure change in Pa
+        dp = self.omega * dt
+        dp_hPa = dp * 0.01
+        self.p_edge += dp_hPa
+        self.p_mid += dp_hPa
+        # How far did we move vertically?
+        y_top_old = self.grid.y_edge[-1].copy()
+        y_edge = self.pressures_to_altitudes(self.p_edge*100.0)
+        y_mid = self.pressures_to_altitudes(self.p_mid*100.0)
+        self.grid.update_y(y_edge,y_mid)
+        distance_travelled = self.grid.y_edge[-1] - y_top_old
+        self.vertical_offset += distance_travelled
+        # Calculate the effect of adiabatic compression/expansion on temperature
+        T_ref = self.T_met + self.T_offset_updraft
+        self.T_offset_updraft += T_ref * (np.power(1.0 + (dp_hPa/self.p_met),gamma_minus_one_over_gamma) - 1.0)
+        # Now figure out how much temperature change is expected due to that vertical travel
+        self.set_temperatures()
+        self.set_densities()
+        self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
+        self.h2o_1D = self.h2o_1D * (self.air_molec_density / old_molec_density[:,0])
+        self.h2o_molec_density_background = np.tile(self.h2o_1D[:,None],(1,self.grid.nx))
+        # VMR should be conserved
+        molec_density_ratio = self.air_molec_density_2D/old_molec_density
+        self.h2o_molec_density *= molec_density_ratio
+        # Force recomputation of RHi on next request
+        self.reset_rhi()
+
+    def apply_updraft_fixed_lapse(self,dt):
         # For now, we assume that when the updraft velocity is
         # applied the temperature is changed according to the lapse
         # rate. This is not the only option - we could also
@@ -365,8 +418,8 @@ class met_obj:
         # T_mid is the temperature at the cell (pressure) mid-points
         # T_mean is the mass-weighted mean temperature in each cell
         # In practice these are nearly identical. For now, we treat
-        # them as actually identical
-        self.T_mid = self.temperature_sample(self.grid.y_mid)
+        # them as actually identical.
+        self.T_mid = self.adjusted_temperature_sample(self.grid.y_mid,include_gw_offset=False)
         self.T_mean = self.T_mid
     
     # Initialization functions
@@ -388,7 +441,7 @@ class met_obj:
         y_met = self.y_met
         p_met = self.p_met * 100.0
         T_met = self.T_met
-        y_edge_met = self.y_edge_met
+        #y_edge_met = self.y_edge_met # Not needed
         p_edge_met = self.p_edge_met * 100.0
         lapse_met = self.lapse_met
         
@@ -473,14 +526,14 @@ class met_obj:
     
     def density_sample(self,y,T=None,p=None):
         if T is None:
-            T = self.temperature_sample(y)
+            T = self.adjusted_temperature_sample(y,include_gw_offset=False)
         if p is None:
             p = self.pressure_sample(y)*100.0 # hPa -> Pa
         return p*molar_mass_air/(R_universal*T)
     
     def viscosity_sample(self,y,T=None):
         if T is None:
-            T = self.temperature_sample(y)
+            T = self.adjusted_temperature_sample(y,include_gw_offset=False)
         return atm_physics.estimate_dynamic_viscosity(T)
 
     def wind_sample(self,y):
@@ -520,7 +573,7 @@ class met_obj:
         # Convert an updraft (in cm/s) at the reference
         # pressure into a pressure velocity (in Pa/s)
         # dp/dt = dp/dz * dz/dt = -rho * g * dz/dt
-        T_ref = self.temperature_sample(0)
+        T_ref = self.adjusted_temperature_sample(0,include_gw_offset=False)
         rho = 100.0 * self.p_ref * molar_mass_air / (R_universal * T_ref)
         return -1.0 * rho * g0 * (0.01 * updraft_cm_s) # Convert to m/s, then Pa/s
 

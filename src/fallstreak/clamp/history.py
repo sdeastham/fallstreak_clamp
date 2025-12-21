@@ -226,7 +226,7 @@ class history_data_obj:
         self.n_total[i] = np.sum(aerosol_pop.crystals_per_cluster) # #/m
         self.area[i] = aerosol_pop.surface_area_total # m2
         self.segment_length[i] = segment_length
-        self.temperature_offset[i] = met.T_offset # K
+        self.temperature_offset[i] = np.mean(met.T_offset_updraft) # K
 
         if self.rf_method is not None:
             (iwc, reff, sza, cloud_temperature, layer_width, layer_depth, rf_sw, rf_lw, rf_net) = \
@@ -537,7 +537,7 @@ def calculate_layer_average_properties(aerosol_data: aerosol, met_data: met_obj)
     # Calculate effective radius in micrometers. Want the area-weighted mean
     surface_area = aerosol_data.surface_area  # m^2 associated with each cluster
     reff = 1e6 * np.sum(aerosol_data.radius * surface_area) / np.sum(surface_area)
-    cloud_temperature = np.mean(met_data.temperature_sample(aerosol_data.y))
+    cloud_temperature = np.mean(met_data.adjusted_temperature_sample(aerosol_data.y,include_gw_offset=True))
     layer_width = np.max(aerosol_data.y) - np.min(aerosol_data.y)
     layer_depth = xsa / layer_width
     
