@@ -22,12 +22,7 @@ class met_obj:
         else:
             self.rng = rng
 
-        # When handling updrafts, we need to keep track of how far we've travelled vertically
-        # This is necessary because we want to sample from the original temperature profile
-        self.vertical_offset = 0.0
-        # The temperature offset needs to be a vector of offsets, to be
-        # applied to the meteorological data
-        self.T_offset_updraft = np.zeros_like(T_met)
+        # Offset in Kelvin due to gravity wave-induced motions
         self.T_offset_gravity_waves = 0.0
 
         # Allocate an altitude to each met data point
@@ -105,9 +100,9 @@ class met_obj:
         # when calculating state variables like density and viscosity. This is because we haven't included treatment
         # to deal with the relationship between GW-induced temperature changes and pressure.
         if include_gw_offset:
-            return np.interp(y - self.vertical_offset,self.y_met,self.T_met + self.T_offset_updraft + self.T_offset_gravity_waves)
+            return np.interp(y,self.y_met_advected,self.T_met_advected + self.T_offset_gravity_waves)
         else:
-            return np.interp(y - self.vertical_offset,self.y_met,self.T_met + self.T_offset_updraft)
+            return np.interp(y,self.y_met_advected,self.T_met_advected)
 
     def stochastic_gw_forcing(self, t: datetime):
         # Kärcher and Podglajen (2019) stochastic representation
@@ -161,6 +156,7 @@ class met_obj:
         
         if new_p and first_call:
             self.p_met = p_met # hPa
+            self.p_met_advected = p_met.copy()
         else:
             # Pressure levels on which met is defined must remain the same throughout the simulation
             p_met = self.p_met
@@ -170,6 +166,7 @@ class met_obj:
         # is assumed that temperature is fixed.
         if new_T and first_call:
             self.T_met = T_met # K
+            self.T_met_advected = T_met.copy()
         
         if first_call:
             self.rhi_met = rhi_met
@@ -212,6 +209,7 @@ class met_obj:
         # Estimate the altitude of each pressure mid-point in the met data
         if update_z:
             self.estimate_met_data_altitudes()
+            self.y_met_advected = self.y_met.copy()
         
         # Set the wind velocities according to the meteorology
         if update_shear or update_z:
@@ -275,6 +273,7 @@ class met_obj:
         return self.air_molec_density*p_h2o_Pa/(self.p_mid * 100.0)
     
     def estimate_met_data_altitudes(self):
+        # WARNING: This should be run once only!
         p_met = self.p_met * 100.0 # Need Pa
         T_met = self.T_met # K
         p_emit = self.p_ref * 100.0 # Need Pa
@@ -368,15 +367,14 @@ class met_obj:
         self.p_edge += dp_hPa
         self.p_mid += dp_hPa
         # How far did we move vertically?
-        y_top_old = self.grid.y_edge[-1].copy()
         y_edge = self.pressures_to_altitudes(self.p_edge*100.0)
         y_mid = self.pressures_to_altitudes(self.p_mid*100.0)
         self.grid.update_y(y_edge,y_mid)
-        distance_travelled = self.grid.y_edge[-1] - y_top_old
-        self.vertical_offset += distance_travelled
+        self.p_met_advected += dp_hPa
+        self.p_ref += dp_hPa
+        self.y_met_advected = self.pressures_to_altitudes(self.p_met_advected * 100.0)
         # Calculate the effect of adiabatic compression/expansion on temperature
-        T_ref = self.T_met + self.T_offset_updraft
-        self.T_offset_updraft += T_ref * (np.power(1.0 + (dp_hPa/self.p_met),gamma_minus_one_over_gamma) - 1.0)
+        self.T_met_advected *= (np.power(1.0 + (dp_hPa/self.p_met),gamma_minus_one_over_gamma))
         # Now figure out how much temperature change is expected due to that vertical travel
         self.set_temperatures()
         self.set_densities()
@@ -484,8 +482,6 @@ class met_obj:
         y_met = self.y_met
         p_met = self.p_met
         T_met = self.T_met
-        y_edge_met = self.y_edge_met
-        p_edge_met = self.p_edge_met
         lapse_met = self.lapse_met
         
         # Basic logic: for a fixed lapse rate, you can use the hydrostatic assumption
@@ -569,12 +565,16 @@ class met_obj:
         rhi = self.relative_humidity_ice
         return (rhi - 1.0) * self.h2o_mass / rhi
     
+    @property
+    def T_ref(self):
+        # The temperature at the altitude corresponding to the emissions but advected vertically
+        return self.adjusted_temperature_sample(0,include_gw_offset=False)
+
     def updraft_to_omega(self,updraft_cm_s):
         # Convert an updraft (in cm/s) at the reference
         # pressure into a pressure velocity (in Pa/s)
         # dp/dt = dp/dz * dz/dt = -rho * g * dz/dt
-        T_ref = self.adjusted_temperature_sample(0,include_gw_offset=False)
-        rho = 100.0 * self.p_ref * molar_mass_air / (R_universal * T_ref)
+        rho = 100.0 * self.p_ref * molar_mass_air / (R_universal * self.T_ref)
         return -1.0 * rho * g0 * (0.01 * updraft_cm_s) # Convert to m/s, then Pa/s
 
     def advect_h2o(self,dt,apply_diffusion=True):
@@ -598,6 +598,7 @@ class met_obj:
             #assert beta_param < 0.5, f'Diffusion not numerically stable (K*dt/(dx*dx) = {beta:0.3f} >= 0.5). Increase dx or decrease dt.'
         h2o_bc = self.h2o_1D_initial
         for i_y in range(self.grid.ny):
+            local_bc = h2o_bc[i_y]
             old_h2o = self.h2o_molec_density[i_y,:]
             new_h2o = np.zeros(nx)
             n = n_offset[i_y]
@@ -612,14 +613,14 @@ class met_obj:
             # Apply boundary condition
             chi_imn = np.roll(old_h2o,n)
             chi_imnp1 = np.roll(old_h2o,n+1)
-            chi_imn[:n] = h2o_bc[i_y]
-            chi_imnp1[:(n+1)] = h2o_bc[i_y]
+            chi_imn[:n] = local_bc
+            chi_imnp1[:(n+1)] = local_bc
             new_h2o = chi_imn * (1.0 - x_rem) + chi_imnp1 * x_rem
             if apply_diffusion:
                 for i_substep in range(n_diffusion_substeps):
                     # Set boundary condition at the edges
-                    expanded[0]  = old_h2o[0]
-                    expanded[-1] = old_h2o[-1]
+                    expanded[0]  = local_bc
+                    expanded[-1] = local_bc
                     expanded[1:-1] = new_h2o
                     # Use FCTS scheme
                     new_h2o += beta_param * (expanded[:-2] + expanded[2:] - 2.0 * new_h2o)

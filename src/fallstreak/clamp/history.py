@@ -25,7 +25,7 @@ class history_data_obj:
 
         # Only store grid data if we want to store gridded output
         if gridded_vars is not None and len(gridded_vars) > 0:
-            self.vars_1d += ['x_edge','y_edge']
+            self.vars_1d += ['x_edge','y_edge','temperature']
             self.vars_2d += [f'{x.lower()}_grid' for x in gridded_vars]
         self.store_point_timeseries = store_point_timeseries
         if self.store_point_timeseries:
@@ -226,7 +226,7 @@ class history_data_obj:
         self.n_total[i] = np.sum(aerosol_pop.crystals_per_cluster) # #/m
         self.area[i] = aerosol_pop.surface_area_total # m2
         self.segment_length[i] = segment_length
-        self.temperature_offset[i] = np.mean(met.T_offset_updraft) # K
+        self.temperature_offset[i] = met.T_offset_gravity_waves # K
 
         if self.rf_method is not None:
             (iwc, reff, sza, cloud_temperature, layer_width, layer_depth, rf_sw, rf_lw, rf_net) = \
@@ -249,6 +249,7 @@ class history_data_obj:
         if self.store_2d:
             self.x_edge.append(grid.x_edge.copy())
             self.y_edge.append(grid.y_edge.copy())
+            self.temperature.append(met.T_mean.copy())
         
             # Variable-size 2D variables
             if self.store_iwc:
