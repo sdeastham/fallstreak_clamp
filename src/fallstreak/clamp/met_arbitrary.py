@@ -23,7 +23,8 @@ class met_obj:
             self.rng = rng
 
         # Offset in Kelvin due to gravity wave-induced motions
-        self.T_offset_gravity_waves = 0.0
+        self.T_offset_gravity_waves = 0.0 # KF
+        self.T_tendency_gravity_waves = 0.0 # K/s
 
         # Allocate an altitude to each met data point
         self.p_ref = p_flight # hPa
@@ -62,6 +63,7 @@ class met_obj:
         
         # Initialize the temperature offset
         self.last_gw_update = t_init
+        self.last_gw_call = None
         self.last_gw_draw = t_init
         self.gw_forcing_function(t_init)
 
@@ -107,15 +109,36 @@ class met_obj:
     def stochastic_gw_forcing(self, t: datetime):
         # Kärcher and Podglajen (2019) stochastic representation
         # https://doi.org/10.1029/2019JD030680
-        dt_seconds = self.gw_autocorrelation_time
-        dt = timedelta(seconds=dt_seconds)
-        while (self.last_gw_update + dt) < t:
-            self.fluctuation_magnitude = self.gw_source()
-            tendency = (self.coriolis_frequency * self.T_offset_gravity_waves + 10.0e-3 * self.fluctuation_magnitude)/(1.0 + self.coriolis_frequency*dt_seconds)
-            T_update = -1.0 * dt_seconds * tendency
-            self.T_offset_gravity_waves += T_update
-            self.last_gw_update += dt
-        #print(f'\n {self.gw_mean_fluctuation:.2f} ms-1/{self.coriolis_frequency:.5f} rad s-1/{self.T_offset:.2f} K')
+        if self.last_gw_call is None:
+            # First call! Draw an initial value
+            self.draw_stochastic_gw_forcing(t)
+            self.last_gw_call = t
+        
+        dt_gw = timedelta(seconds=self.gw_autocorrelation_time)
+        while self.last_gw_call < t:
+            # Advance to:
+            # --> Next time we need to re-draw the stochastic forcing (last_gw_update + dt_gw)
+            # --> End of the requested time interval (t)
+            if (self.last_gw_update + dt_gw) < t:
+                # Advance to the end of the autocorrelation interval, then draw a 
+                # new value of the stochastic forcing
+                t_target = self.last_gw_update + dt_gw
+                new_draw = True
+            else:
+                # Just advance to the target time directly
+                t_target = t
+                new_draw = False
+            dt_sub = (t_target - self.last_gw_call).total_seconds()
+            self.T_offset_gravity_waves += self.T_tendency_gravity_waves * dt_sub
+            self.last_gw_call = t_target
+            if new_draw:
+                self.draw_stochastic_gw_forcing(t_target)
+
+    def draw_stochastic_gw_forcing(self, t: datetime):
+        self.fluctuation_magnitude = self.gw_source()
+        self.T_tendency_gravity_waves = -1.0 * ((self.coriolis_frequency * self.T_offset_gravity_waves + 10.0e-3 * self.fluctuation_magnitude)/
+                                                (1.0 + self.coriolis_frequency*self.gw_autocorrelation_time))
+        self.last_gw_update = t
 
     def update_time(self,dt: float):
         self.t_current += timedelta(seconds=dt)
@@ -168,43 +191,16 @@ class met_obj:
             self.T_met = T_met # K
             self.T_met_advected = T_met.copy()
         
-        if first_call:
+        if first_call or new_rhi:
+            # We always use the RHi at the boundary. This is a little unintuitive; you would
+            # expect that we would use specific humidity as the boundary condition, since
+            # this is the conserved quantity. However, in reality both temperature (heat) and
+            # water vapour should be conserved. This would result in the RHi being preserved
+            # as air advects across the domain. Since we can't actually advect the temperature
+            # profile (it's fixed after initialization), we instead treat the RHi as the boundary
+            # condition since this has the desired effect - ensuring that crystals which settle
+            # into new air encounter the right relative humidity.0
             self.rhi_met = rhi_met
-        elif new_T or new_rhi:
-            # Using the temperature data at initialization, determine what the
-            # RHi at the boundary condition must be
-            update_rhi = True
-            if new_rhi and new_T:
-                # We are receiving new RHi data which has assumed a different
-                # temperature profile.
-                # Saturation vapour pressure on our grid
-                e_sat = atm_physics.p_sat_ice(self.T_met)
-
-                # Saturation vapour pressure used to calculate the new RHi
-                e_sat_update = atm_physics.p_sat_ice(T_met)
-                
-                # New RHi will reflect the water mass mixing ratio at the
-                # boundary, which is proportional to RHi * saturation pressure
-                q = rhi_met * e_sat_update
-                self.rhi_met = q / e_sat
-            elif new_T:
-                # Temperature changed, but boundary RHi did not. This is an
-                # odd case; it is interpreted as meaning that the mass
-                # mixing ratio has stayed the same but the temperature has
-                # changed.
-                # Saturation vapour pressure on our grid
-                e_sat = atm_physics.p_sat_ice(self.T_met)
-
-                # Saturation vapour pressure used to calculate the new RHi
-                e_sat_update = atm_physics.p_sat_ice(T_met)
-                
-                # RHi * p_sat ~ mass mixing ratio of water vapour
-                q = self.rhi_met * e_sat
-                self.rhi_met = q / e_sat_update
-            elif new_rhi:
-                # RHi has changed without temperature changing. This is
-                # the simplest case.
-                self.rhi_met = rhi_met
         
         # Estimate the altitude of each pressure mid-point in the met data
         if update_z:
@@ -228,7 +224,7 @@ class met_obj:
                 # Simple interpolation is fine
                 self.wind_edge_met = np.interp(self.y_edge_met,self.y_met,wind_met)
 
-            # Make it so that wind velocities are zero at the emission altitude
+            # Make it so that wind velocities are zero at the emission (reference) altitude
             self.wind_edge_met -= self.wind_sample(0)
         
         # Calculate properties on the model grid now that the meteorology has been updated
