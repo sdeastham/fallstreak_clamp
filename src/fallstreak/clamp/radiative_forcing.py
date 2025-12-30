@@ -83,7 +83,7 @@ class rf_lookup_obj:
         if use_nn:
             # Find nearest indices for all dimensions
             lut = self.lut_data[shape]
-            
+
             sza_idx = np.abs(lut.solar_zenith_angle.values - np.abs(sza)).argmin()
             iwc_idx = np.abs(lut.ice_water_content.values - iwc_adjusted).argmin()
             reff_idx = np.abs(lut.crystal_effective_radius.values - reff).argmin()
@@ -127,7 +127,7 @@ class rf_lookup_obj:
         time = start_time + timedelta(seconds=seconds_since_start)
         sza = rf_lookup_obj.calculate_solar_zenith_angle(time.replace(tzinfo=pytz.UTC), latitude, longitude)
         # Calculate IWC and Reff
-        iwc, reff, cloud_temperature, layer_width, layer_depth = calculate_layer_average_properties(aerosol_data,met_data)
+        iwc, reff, cloud_temperature, layer_depth, layer_width = calculate_layer_average_properties(aerosol_data,met_data)
         shape = aerosol_data.crystal_shape if hasattr(aerosol_data,'crystal_shape') else 'aggregates'
         rf_sw, rf_lw, rf_net = self.calculate_rf(iwc,reff,cloud_temperature,sfc_temperature,sfc_albedo,layer_depth,lwc_od, shape, sza)
 

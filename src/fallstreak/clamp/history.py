@@ -564,8 +564,8 @@ def calculate_layer_average_properties(aerosol_data: aerosol, met_data: met_obj)
     - iwc: Layer-averaged ice water content in g/m^3.
     - reff: Layer-averaged effective radius in micrometers.
     - cloud_temperature: Layer-averaged temperature in Kelvin.
-    - layer_depth: Depth of the layer in meters (actually the area divided by the width).
-    - layer_width: Width of the layer in meters.
+    - layer_depth: Depth of the layer in meters.
+    - layer_width: Width of the layer in meters (actually the hull area divided by the depth).
     """
     # Calculate IWC in g/m^3
     ice_mass = np.sum(aerosol_data.cluster_mass) * 1.0e3 # Convert from kg/m to g/m
@@ -580,7 +580,7 @@ def calculate_layer_average_properties(aerosol_data: aerosol, met_data: met_obj)
     surface_area = aerosol_data.surface_area  # m^2 associated with each cluster
     reff = 1e6 * np.sum(aerosol_data.radius * surface_area) / np.sum(surface_area)
     cloud_temperature = np.mean(met_data.adjusted_temperature_sample(aerosol_data.y,include_gw_offset=True))
-    layer_width = np.max(aerosol_data.y) - np.min(aerosol_data.y)
-    layer_depth = xsa / layer_width
+    layer_depth = np.max(aerosol_data.y) - np.min(aerosol_data.y)
+    layer_width = xsa / layer_depth
     
     return iwc, reff, cloud_temperature, layer_depth, layer_width
