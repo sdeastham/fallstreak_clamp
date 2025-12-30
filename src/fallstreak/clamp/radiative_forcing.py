@@ -51,7 +51,7 @@ class rf_lookup_obj:
                  bounds_error=False, fill_value=None)
 
 
-    def calculate_rf(self,iwc,reff,cloud_temperature,sfc_temperature,albedo,lwc_od=0.0,shape='droxtals',sza=60.0,use_nn=False):
+    def calculate_rf(self,iwc,reff,cloud_temperature,sfc_temperature,albedo,layer_depth,lwc_od=0.0,shape='droxtals',sza=60.0,use_nn=False):
         """
         Calculate the radiative forcing for a given set of atmospheric and cloud properties.
         
@@ -63,6 +63,7 @@ class rf_lookup_obj:
         - cloud_temperature: Cloud temperature in Kelvin
         - sfc_temperature: Surface temperature in Kelvin
         - albedo: Surface albedo, between 0 and 1
+        - layer_depth: Depth of the cloud layer in meters
         - lwc_od: Below-contrail liquid water cloud optical thickness at 550 nm (default is 0.0)
         - use_nn: Whether to use nearest-neighbor interpolation (default is False, which uses linear interpolation)
         
@@ -74,13 +75,17 @@ class rf_lookup_obj:
 
         if shape not in self.lut_data:
             raise ValueError(f"Shape '{shape}' not found in lookup tables. Available shapes: {list(self.lut_data.keys())}")
-        
-        lut = self.lut_data[shape]
+
+        # See Wolf et al (2023) Figure 14. They found that it was sufficient to scale IWC by layer depth if you want
+        # to account for different layer depths.
+        iwc_adjusted = iwc * layer_depth / 1000.0  
         
         if use_nn:
             # Find nearest indices for all dimensions
+            lut = self.lut_data[shape]
+            
             sza_idx = np.abs(lut.solar_zenith_angle.values - np.abs(sza)).argmin()
-            iwc_idx = np.abs(lut.ice_water_content.values - iwc).argmin()
+            iwc_idx = np.abs(lut.ice_water_content.values - iwc_adjusted).argmin()
             reff_idx = np.abs(lut.crystal_effective_radius.values - reff).argmin()
             cloud_temperature_idx = np.abs(lut.ice_cloud_temp.values - cloud_temperature).argmin()
             albedo_idx = np.abs(lut.surface_albedo.values - albedo).argmin()
@@ -92,7 +97,7 @@ class rf_lookup_obj:
             rf_lw = lut.RE_tir[sza_idx, cloud_temperature_idx, albedo_idx, iwc_idx, sfc_temperature_idx, reff_idx, lwc_idx].values.item()
         else:
             # Prepare the input for interpolation
-            point = np.array([[np.clip(np.abs(sza), 0, 90), cloud_temperature, albedo, iwc, sfc_temperature, reff, lwc_od]])
+            point = np.array([[np.clip(np.abs(sza), 0, 90), cloud_temperature, albedo, iwc_adjusted, sfc_temperature, reff, lwc_od]])
             rf_sw = self.lut_sw_interpolants[shape](point).item() if sza < 90 else 0.0
             rf_lw = self.lut_lw_interpolants[shape](point).item()
         rf_net = rf_sw + rf_lw
@@ -124,9 +129,9 @@ class rf_lookup_obj:
         # Calculate IWC and Reff
         iwc, reff, cloud_temperature, layer_width, layer_depth = calculate_layer_average_properties(aerosol_data,met_data)
         shape = aerosol_data.crystal_shape if hasattr(aerosol_data,'crystal_shape') else 'aggregates'
-        rf_sw, rf_lw, rf_net = self.calculate_rf(iwc,reff,cloud_temperature,sfc_temperature,sfc_albedo,lwc_od, shape, sza)
+        rf_sw, rf_lw, rf_net = self.calculate_rf(iwc,reff,cloud_temperature,sfc_temperature,sfc_albedo,layer_depth,lwc_od, shape, sza)
 
-        return (iwc, reff, sza, cloud_temperature, layer_width, layer_depth, rf_sw, rf_lw, rf_net)
+        return (iwc, reff, sza, cloud_temperature, layer_width, layer_depth, shape, rf_sw, rf_lw, rf_net)
 
     @staticmethod
     def calculate_solar_zenith_angle(time: datetime, latitude: float, longitude: float):

@@ -6,7 +6,8 @@ from .grid import grid_obj
 
 class history_data_obj:
     # Object to store data
-    def __init__(self,n_clusters_max = None, gridded_vars = ['iwc','rhi','ndens','r'], store_point_timeseries: bool = False, n_t: int=1000, rf_method=None):
+    def __init__(self,n_clusters_max = None, gridded_vars = ['iwc','rhi','ndens','r'], store_point_timeseries: bool = False, n_t: int=1000, rf_method=None,
+                 store_rf_state: bool = True):
         # Store the dimensions of arrays which might be extended over time
         self.i_store = 0
         self.n_max = n_t
@@ -22,6 +23,9 @@ class history_data_obj:
         self.vars_0d += ['t','n_total','mass','area','segment_length','temperature_offset']
         if self.rf_method is not None:
             self.vars_0d += ['rf_sw','rf_lw','rf_net','sza','width','ef']
+            # Also store the state variables needed to reconstruct RF later if needed
+            if store_rf_state:
+                self.vars_0d += ['rf_iwc','rf_reff','rf_cloud_temperature','rf_layer_depth']
 
         # Only store grid data if we want to store gridded output
         if gridded_vars is not None and len(gridded_vars) > 0:
@@ -127,6 +131,8 @@ class history_data_obj:
             for var in var_list:
                 setattr(loaded_history,var,targ_data[var])
         loaded_history.i_store = n_valid
+        # Assume for now that the RF method is not stored - user must reattach if needed
+        loaded_history.rf_method = None
         return loaded_history
     
     def quickplot(self,ax_arr=None,label=None,vars=None,**kwargs):
@@ -229,7 +235,7 @@ class history_data_obj:
         self.temperature_offset[i] = met.T_offset_gravity_waves # K
 
         if self.rf_method is not None:
-            (iwc, reff, sza, cloud_temperature, layer_width, layer_depth, rf_sw, rf_lw, rf_net) = \
+            (iwc, reff, sza, cloud_temperature, layer_width, layer_depth, shape, rf_sw, rf_lw, rf_net) = \
                                                             self.rf_method.rf_from_state(
                                                                 aerosol_pop,met,met.t_init,seconds_since_start=t,
                                                                 sfc_temperature=280.0,sfc_albedo=0.3,
@@ -243,6 +249,13 @@ class history_data_obj:
                 self.ef[i] = self.ef[i-1] + (rf_net * layer_width * (t - self.t[i-1]))
             else:
                 self.ef[i] = 0.0
+
+            # Also store the variables needed to reconstruct RF later if needed
+            if hasattr(self,'rf_iwc'):
+                self.rf_iwc[i] = iwc
+                self.rf_reff[i] = reff
+                self.rf_cloud_temperature[i] = cloud_temperature
+                self.rf_layer_depth[i] = layer_depth
 
         grid = met.grid
         # Variable-size 1D variables
@@ -346,6 +359,34 @@ class history_data_obj:
         # definition to futureproof against the possibility of variable crystals per cluster
         weighting = self.crystals_per_cluster
         return np.nansum(self.y*weighting,axis=-1)/np.nansum(weighting,axis=-1)
+
+    def calculate_rf_from_stored_state(self, sfc_temperature: np.ndarray | float, sfc_albedo: np.ndarray | float,
+                                        lwc_od: np.ndarray | float = 0.0, shape: str = 'aggregates', overwrite_existing: bool = False):
+        if self.rf_method is None:
+            raise ValueError('No RF method attached to history object - cannot calculate RF from stored state.')
+        n_t = self.i_store
+        rf_sw = np.zeros(n_t) + np.nan
+        rf_lw = np.zeros(n_t) + np.nan
+        rf_net = np.zeros(n_t) + np.nan
+        # Handle the case where inputs are scalars
+        if isinstance(sfc_temperature, (int, float)):
+            sfc_temperature = np.ones(n_t) * sfc_temperature
+        if isinstance(sfc_albedo, (int, float)):
+            sfc_albedo = np.ones(n_t) * sfc_albedo
+        if isinstance(lwc_od, (int, float)):
+            lwc_od = np.ones(n_t) * lwc_od
+        for i in range(n_t):
+            iwc = self.rf_iwc[i]
+            reff = self.rf_reff[i]
+            sza = self.sza[i]
+            cloud_temperature = self.rf_cloud_temperature[i]
+            layer_depth = self.rf_layer_depth[i]
+            rf_sw[i], rf_lw[i], rf_net[i] = self.calculate_rf(iwc,reff,cloud_temperature,sfc_temperature[i],sfc_albedo[i],layer_depth,lwc_od[i], shape, sza)
+        if overwrite_existing:
+            self.rf_sw[:n_t] = rf_sw
+            self.rf_lw[:n_t] = rf_lw
+            self.rf_net[:n_t] = rf_net
+        return rf_sw, rf_lw, rf_net
 
     # Methods       
     def animate_rhi(self,*args,**kwargs):
