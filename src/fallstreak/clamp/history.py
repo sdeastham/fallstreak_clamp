@@ -360,7 +360,7 @@ class history_data_obj:
         weighting = self.crystals_per_cluster
         return np.nansum(self.y*weighting,axis=-1)/np.nansum(weighting,axis=-1)
 
-    def calculate_rf_from_stored_state(self, sfc_temperature: np.ndarray | float, sfc_albedo: np.ndarray | float,
+    def calculate_rf_from_stored_state(self, sfc_temperature: np.ndarray | float = 280.0, sfc_albedo: np.ndarray | float = 0.3,
                                         lwc_od: np.ndarray | float = 0.0, shape: str = 'aggregates', overwrite_existing: bool = False):
         if self.rf_method is None:
             raise ValueError('No RF method attached to history object - cannot calculate RF from stored state.')
@@ -381,7 +381,7 @@ class history_data_obj:
             sza = self.sza[i]
             cloud_temperature = self.rf_cloud_temperature[i]
             layer_depth = self.rf_layer_depth[i]
-            rf_sw[i], rf_lw[i], rf_net[i] = self.calculate_rf(iwc,reff,cloud_temperature,sfc_temperature[i],sfc_albedo[i],layer_depth,lwc_od[i], shape, sza)
+            rf_sw[i], rf_lw[i], rf_net[i] = self.rf_method.calculate_rf(iwc,reff,cloud_temperature,sfc_temperature[i],sfc_albedo[i],layer_depth,lwc_od[i], shape, sza)
         if overwrite_existing:
             self.rf_sw[:n_t] = rf_sw
             self.rf_lw[:n_t] = rf_lw
