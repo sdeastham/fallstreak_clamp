@@ -76,16 +76,16 @@ class rf_lookup_obj:
         if shape not in self.lut_data:
             raise ValueError(f"Shape '{shape}' not found in lookup tables. Available shapes: {list(self.lut_data.keys())}")
 
-        # See Wolf et al (2023) Figure 14. They found that it was sufficient to scale IWC by layer depth if you want
-        # to account for different layer depths.
-        iwc_adjusted = iwc * layer_depth / 1000.0  
+        # See Wolf et al (2023) Figure 14. They found that it was sufficient to interpolate against ice water path (IWP).
+        iwp_clamp = iwc * layer_depth
+        lut_depth = 1000.0 # LUT data was generated for a layer depth of 1 km
         
         if use_nn:
             # Find nearest indices for all dimensions
             lut = self.lut_data[shape]
 
             sza_idx = np.abs(lut.solar_zenith_angle.values - np.abs(sza)).argmin()
-            iwc_idx = np.abs(lut.ice_water_content.values - iwc_adjusted).argmin()
+            iwc_idx = np.abs((lut.ice_water_content.values * lut_depth) - iwp_clamp).argmin()
             reff_idx = np.abs(lut.crystal_effective_radius.values - reff).argmin()
             cloud_temperature_idx = np.abs(lut.ice_cloud_temp.values - cloud_temperature).argmin()
             albedo_idx = np.abs(lut.surface_albedo.values - albedo).argmin()
@@ -97,7 +97,8 @@ class rf_lookup_obj:
             rf_lw = lut.RE_tir[sza_idx, cloud_temperature_idx, albedo_idx, iwc_idx, sfc_temperature_idx, reff_idx, lwc_idx].values.item()
         else:
             # Prepare the input for interpolation
-            point = np.array([[np.clip(np.abs(sza), 0, 90), cloud_temperature, albedo, iwc_adjusted, sfc_temperature, reff, lwc_od]])
+            # Dividing the CLAMP IWP by 1000 m to convert to an equivalent IWC for the 1 km LUT
+            point = np.array([[np.clip(np.abs(sza), 0, 90), cloud_temperature, albedo, iwp_clamp/lut_depth, sfc_temperature, reff, lwc_od]])
             rf_sw = self.lut_sw_interpolants[shape](point).item() if sza < 90 else 0.0
             rf_lw = self.lut_lw_interpolants[shape](point).item()
         rf_net = rf_sw + rf_lw
