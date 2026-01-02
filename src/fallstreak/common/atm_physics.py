@@ -2,6 +2,9 @@ import numpy as np
 from .phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro, boltzmann_constant
 
 def estimate_dynamic_viscosity(T: float) -> float:
+    # Follows Sutherland (1863), yielding dynamic viscosity in kg/(m.s) for T in K
+    # NB: kg/(m.s) is equivalent to Pa.s
+    # Pa.s = N.s/m^2 = (kg.m/s^2).s/m^2 = kg/(m.s)
     return 1.458e-6 * np.power(T, 1.5) / (T + 110.4)
 
 def estimate_kinematic_viscosity(T: float, p: float) -> float:
