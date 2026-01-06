@@ -67,6 +67,25 @@ class met_obj:
         self.last_gw_draw = t_init
         self.gw_forcing_function(t_init)
 
+        try:
+            from ..advect2d.petsc_2d_solver import AdaptiveAdvectionDiffusion2D
+            self.advect_diff_solver = AdaptiveAdvectionDiffusion2D(
+                nx=grid.nx,
+                ny=grid.ny,
+                nx_max=grid.nx * 2,
+                ny_max=grid.ny * 2,
+                Lx=grid.nx * grid.dx,
+                Ly=grid.ny * grid.dy,
+                Dx=self.eddy_diffusivity,
+                Dy=self.eddy_diffusivity,
+                u_face=np.zeros((grid.nx * 2 + 1,grid.ny * 2)),
+                v_face=np.zeros((grid.nx * 2,grid.ny * 2 + 1)),
+                bc_value=0.0
+            )
+        except ImportError:
+            self.advect_diff_solver = None
+            print("Warning: advect2d.petsc_2d_solver could not be imported. Ensure petsc4py is installed for 2D advection-diffusion capabilities.")
+
     @property
     def latitude(self):
         return self.__latitude
