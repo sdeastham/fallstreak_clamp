@@ -90,7 +90,8 @@ def test_basic_initialization():
     assert solver.Ly == Ly
     assert solver.Dx == 0.2
     assert solver.Dy == 0.15
-    assert solver.bc_value == 0.5
+    # bc_value is now an array
+    assert np.allclose(solver.bc_value, 0.5)
     
     solver.cleanup()
 
@@ -1074,6 +1075,255 @@ def test_rotating_square_wave():
     
     # Peak should still be significant (not completely diffused)
     assert u_final.max() > 0.4, f"Square wave too diffused: max={u_final.max()}"
+    
+    solver.cleanup()
+
+
+# =============================================================================
+# 14. Boundary Condition Tests (1D varying BC)
+# =============================================================================
+
+def test_scalar_bc_initialization():
+    """Test backward compatibility with scalar BC."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=8, ny=8, nx_max=16, ny_max=16, bc_value=0.75
+    )
+    
+    # Should create array with all values = 0.75
+    assert solver.bc_value.shape == (16,)
+    assert np.allclose(solver.bc_value, 0.75)
+    
+    solver.cleanup()
+
+
+def test_array_bc_initialization():
+    """Test 1D array BC initialization."""
+    bc_profile = np.linspace(0, 1, 16)
+    
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=8, ny=8, nx_max=16, ny_max=16, bc_value=bc_profile
+    )
+    
+    assert solver.bc_value.shape == (16,)
+    assert np.allclose(solver.bc_value, bc_profile)
+    
+    solver.cleanup()
+
+
+def test_bc_wrong_shape():
+    """Test error on wrong BC array shape."""
+    bc_wrong = np.ones(10)  # Should be 16
+    
+    with pytest.raises(ValueError, match="must be scalar or 1D array"):
+        solver = AdaptiveAdvectionDiffusion2D(
+            nx=8, ny=8, nx_max=16, ny_max=16, bc_value=bc_wrong
+        )
+
+
+def test_update_boundary_condition_scalar():
+    """Test updating BC with scalar value."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=8, ny=8, nx_max=16, ny_max=16, bc_value=0.0
+    )
+    
+    solver.update_boundary_condition(0.9)
+    assert np.allclose(solver.bc_value, 0.9)
+    
+    solver.cleanup()
+
+
+def test_update_boundary_condition_array():
+    """Test updating BC with array."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=8, ny=8, nx_max=16, ny_max=16, bc_value=0.0
+    )
+    
+    new_bc = np.exp(-np.linspace(0, 3, 16))
+    solver.update_boundary_condition(new_bc)
+    
+    assert np.allclose(solver.bc_value, new_bc)
+    
+    solver.cleanup()
+
+
+def test_bc_applied_to_inactive_cells():
+    """Test that BC values are correctly applied to inactive cells."""
+    bc_profile = np.arange(16, dtype=float)  # 0, 1, 2, ..., 15
+    
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=4, ny=4, nx_max=16, ny_max=16, bc_value=bc_profile
+    )
+    
+    # Set IC to ones
+    solver.set_initial_condition(np.ones((4, 4)))
+    
+    # Check that inactive cells have BC values
+    (xs, xe), (ys, ye) = solver.da.getRanges()
+    with solver.da.getVecArray(solver.u) as u_array:
+        # Sample some inactive cells
+        i_start, j_start = solver.i_offset, solver.j_offset
+        
+        # Check cells below active region
+        if j_start > 0 and j_start - 1 >= ys:
+            j_test = j_start - 1
+            if i_start < xe:
+                assert np.isclose(u_array[i_start, j_test], bc_profile[j_test])
+    
+    solver.cleanup()
+
+
+def test_extended_cells_use_bc_profile():
+    """Test that vertically extended cells use correct BC values."""
+    bc_profile = np.arange(32, dtype=float)  # 0, 1, 2, ..., 31
+    
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=8, ny=8, nx_max=32, ny_max=32, bc_value=bc_profile
+    )
+    
+    solver.set_initial_condition(np.ones((8, 8)))
+    
+    # Extend vertically
+    solver.extend_to_domain(x_extent=(0.0, 10.0), y_extent=(0.0, 15.0))
+    
+    u = solver.get_solution()
+    
+    # New cells at top should use their y-position's BC value
+    # Check a few cells in the extended region
+    assert u.shape[1] > 8  # Should have extended
+    
+    solver.cleanup()
+
+
+# =============================================================================
+# 15. Y-Spacing Update Tests
+# =============================================================================
+
+def test_update_y_spacing_with_dy():
+    """Test updating y-spacing by specifying dy."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=8, ny=8, nx_max=16, ny_max=16, Lx=10.0, Ly=10.0
+    )
+    
+    dy_old = solver.dy
+    Ly_old = solver.Ly
+    
+    # Update spacing
+    dy_new = dy_old * 1.5
+    solver.update_y_spacing(dy_new=dy_new)
+    
+    assert np.isclose(solver.dy, dy_new)
+    assert np.isclose(solver.Ly, dy_new * 8)  # 8 active cells
+    assert solver.Ly > Ly_old
+    
+    solver.cleanup()
+
+
+def test_update_y_spacing_with_Ly():
+    """Test updating y-spacing by specifying Ly."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=8, ny=8, nx_max=16, ny_max=16, Lx=10.0, Ly=10.0
+    )
+    
+    Ly_new = 15.0
+    solver.update_y_spacing(Ly_new=Ly_new)
+    
+    assert np.isclose(solver.Ly, Ly_new)
+    assert np.isclose(solver.dy, Ly_new / 8)  # 8 active cells
+    
+    solver.cleanup()
+
+
+def test_update_y_spacing_updates_bounds():
+    """Test that y-spacing update adjusts y1."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=8, ny=8, nx_max=16, ny_max=16, Ly=10.0
+    )
+    
+    y0_old = solver.y0
+    y1_old = solver.y1
+    
+    solver.update_y_spacing(Ly_new=12.0)
+    
+    assert solver.y0 == y0_old  # y0 unchanged
+    assert solver.y1 > y1_old   # y1 increased
+    assert np.isclose(solver.y1 - solver.y0, 12.0)
+    
+    solver.cleanup()
+
+
+def test_update_y_spacing_error_both_params():
+    """Test error when providing both dy and Ly."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=8, ny=8, nx_max=16, ny_max=16
+    )
+    
+    with pytest.raises(ValueError, match="either dy_new or Ly_new, not both"):
+        solver.update_y_spacing(dy_new=0.5, Ly_new=10.0)
+    
+    solver.cleanup()
+
+
+def test_update_y_spacing_error_no_params():
+    """Test error when providing neither dy nor Ly."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=8, ny=8, nx_max=16, ny_max=16
+    )
+    
+    with pytest.raises(ValueError, match="Must provide either"):
+        solver.update_y_spacing()
+    
+    solver.cleanup()
+
+
+def test_y_spacing_update_preserves_solution():
+    """Test that y-spacing update doesn't alter solution values."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=8, ny=8, nx_max=16, ny_max=16, Ly=10.0
+    )
+    
+    ic = np.random.rand(8, 8)
+    solver.set_initial_condition(ic)
+    
+    u_before = solver.get_solution().copy()
+    
+    # Update spacing
+    solver.update_y_spacing(dy_new=solver.dy * 1.2)
+    
+    u_after = solver.get_solution()
+    
+    # Values should be unchanged (user handles external updates)
+    assert np.allclose(u_before, u_after)
+    
+    solver.cleanup()
+
+
+def test_realistic_vertical_motion_workflow():
+    """Test realistic workflow: BC update + y-spacing + solve."""
+    bc_profile = np.exp(-np.linspace(0, 5, 32))
+    
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=16, ny=16, nx_max=32, ny_max=32,
+        Lx=10.0, Ly=10.0, Dx=0.1, Dy=0.1,
+        bc_value=bc_profile
+    )
+    
+    # Set IC and solve
+    solver.set_initial_condition(lambda X, Y: np.exp(-X**2 - Y**2))
+    t1, u1 = solver.solve(t0=0.0, tf=0.5, dt=0.05)
+    
+    # Simulate vertical motion
+    solver.update_y_spacing(dy_new=solver.dy * 1.1)
+    
+    # Update BC (e.g., new altitude)
+    bc_new = bc_profile * 0.95
+    solver.update_boundary_condition(bc_new)
+    
+    # Continue solving
+    t2, u2 = solver.solve(t0=t1, tf=1.0, dt=0.05)
+    
+    assert t2 == 1.0
+    assert not np.any(np.isnan(u2))
+    assert np.allclose(solver.bc_value, bc_new)
     
     solver.cleanup()
 

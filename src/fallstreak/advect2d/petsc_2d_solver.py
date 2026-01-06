@@ -37,8 +37,12 @@ class AdaptiveAdvectionDiffusion2D:
         x-velocity on faces, shape (nx_max+1, ny_max)
     v_face : ndarray, optional
         y-velocity on faces, shape (nx_max, ny_max+1)
-    bc_value : float
-        Fixed boundary condition value (default 0.0)
+    bc_value : float or ndarray, optional
+        Fixed boundary condition value. Can be:
+        - scalar: same BC for all boundaries (default 0.0)
+        - 1D array of length ny_max: BC varying along y-axis
+    verbose : bool, optional
+        Print informational messages (default False)
     """
     
     def __init__(self, nx, ny, nx_max=None, ny_max=None,
@@ -60,7 +64,15 @@ class AdaptiveAdvectionDiffusion2D:
         self.Ly = Ly
         self.Dx = Dx
         self.Dy = Dy
-        self.bc_value = bc_value
+        
+        # Boundary condition (1D array varying in y)
+        if np.isscalar(bc_value):
+            self.bc_value = np.full(self.ny_max, bc_value, dtype=float)
+        else:
+            bc_value = np.asarray(bc_value, dtype=float)
+            if bc_value.shape != (self.ny_max,):
+                raise ValueError(f"bc_value must be scalar or 1D array of length ny_max={self.ny_max}")
+            self.bc_value = bc_value.copy()
         
         # Domain extent tracking (physical coordinates)
         self.x0 = 0.0
@@ -183,7 +195,71 @@ class AdaptiveAdvectionDiffusion2D:
             for i in range(xs, xe):
                 for j in range(ys, ye):
                     if not self.active_mask[i, j]:
-                        u_array[i, j] = self.bc_value
+                        u_array[i, j] = self.bc_value[j]
+                        
+    def update_boundary_condition(self, bc_value):
+        """
+        Update the boundary condition values.
+        
+        Parameters
+        ----------
+        bc_value : float or ndarray
+            New boundary condition. Can be:
+            - scalar: same BC for all boundaries
+            - 1D array of length ny_max: BC varying along y-axis
+        """
+        if np.isscalar(bc_value):
+            self.bc_value[:] = bc_value
+        else:
+            bc_value = np.asarray(bc_value, dtype=float)
+            if bc_value.shape != (self.ny_max,):
+                raise ValueError(f"bc_value must be scalar or 1D array of length ny_max={self.ny_max}")
+            self.bc_value[:] = bc_value
+        
+        # Update inactive cells with new BC
+        (xs, xe), (ys, ye) = self.da.getRanges()
+        with self.da.getVecArray(self.u) as u_array:
+            for i in range(xs, xe):
+                for j in range(ys, ye):
+                    if not self.active_mask[i, j]:
+                        u_array[i, j] = self.bc_value[j]
+    
+    def update_y_spacing(self, dy_new=None, Ly_new=None):
+        """
+        Update vertical grid spacing without reinitialization.
+        
+        Use this when the domain moves vertically and spacing changes
+        (e.g., due to pressure changes in atmospheric model).
+        Solution values should be updated externally (e.g., via ideal gas law).
+        
+        Parameters
+        ----------
+        dy_new : float, optional
+            New grid spacing in y-direction
+        Ly_new : float, optional
+            New physical domain height
+            
+        Note
+        ----
+        Provide either dy_new or Ly_new, not both.
+        Does NOT interpolate solution - you must update values externally.
+        """
+        if dy_new is not None and Ly_new is not None:
+            raise ValueError("Provide either dy_new or Ly_new, not both")
+        
+        if dy_new is not None:
+            self.dy = dy_new
+            self.Ly = self.dy * self.ny_active
+            self.y1 = self.y0 + self.Ly
+        elif Ly_new is not None:
+            self.Ly = Ly_new
+            self.dy = self.Ly / self.ny_active
+            self.y1 = self.y0 + self.Ly
+        else:
+            raise ValueError("Must provide either dy_new or Ly_new")
+        
+        if self.verbose:
+            print(f"Y-spacing updated: dy = {self.dy:.6f}, Ly = {self.Ly:.6f}")
                         
     def update_velocity(self, u_face=None, v_face=None):
         """
@@ -237,7 +313,7 @@ class AdaptiveAdvectionDiffusion2D:
                 for j in range(ys, ye):
                     if i >= old_nx or j >= old_ny:
                         if i < nx_new and j < ny_new:
-                            u_array[i, j] = self.bc_value
+                            u_array[i, j] = self.bc_value[j]
         
         if self.verbose:
             print(f"Grid extended: ({old_nx}, {old_ny}) → ({nx_new}, {ny_new})")
@@ -351,8 +427,10 @@ class AdaptiveAdvectionDiffusion2D:
                     for j in range(ys, ye):
                         u_copy[i, j] = u_array[i, j]
                 
-                # Clear array
-                u_array[:, :] = self.bc_value
+                # Clear array with BC values
+                for i in range(xs, xe):
+                    for j in range(ys, ye):
+                        u_array[i, j] = self.bc_value[j]
                 
                 # Write back shifted data (only from old active region)
                 old_i_start = old_i_offset
@@ -410,13 +488,13 @@ class AdaptiveAdvectionDiffusion2D:
                         j_old_logical = int(np.round((y_phys - self.y0) / self.dy))
                         
                         if not (0 <= i_old_logical < old_nx and 0 <= j_old_logical < old_ny):
-                            u_array[i, j] = self.bc_value
+                            u_array[i, j] = self.bc_value[j]
             
             # Set all inactive cells to bc_value
             for i in range(xs, xe):
                 for j in range(ys, ye):
                     if not self.active_mask[i, j]:
-                        u_array[i, j] = self.bc_value
+                        u_array[i, j] = self.bc_value[j]
         
         if self.verbose:
             print(f"Domain updated: [{self.x0:.2f}, {self.x1:.2f}] × [{self.y0:.2f}, {self.y1:.2f}]")
