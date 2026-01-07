@@ -96,6 +96,159 @@ def test_basic_initialization():
     solver.cleanup()
 
 
+def test_custom_origin():
+    """Test initialization with custom x0 and y0."""
+    nx, ny = 8, 8
+    nx_max, ny_max = 16, 16
+    Lx, Ly = 10.0, 8.0
+    x0, y0 = 5.0, 3.0
+    
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=nx, ny=ny,
+        nx_max=nx_max, ny_max=ny_max,
+        Lx=Lx, Ly=Ly,
+        x0=x0, y0=y0
+    )
+    
+    assert solver.x0 == x0
+    assert solver.y0 == y0
+    assert solver.x1 == x0 + Lx
+    assert solver.y1 == y0 + Ly
+    
+    # Test that domain extent is correct
+    x_extent, y_extent = solver.get_domain_extent()
+    assert x_extent == (x0, x0 + Lx)
+    assert y_extent == (y0, y0 + Ly)
+    
+    solver.cleanup()
+
+
+def test_negative_origin():
+    """Test initialization with negative origin."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=8, ny=8, nx_max=16, ny_max=16,
+        Lx=10.0, Ly=8.0,
+        x0=-5.0, y0=-3.0
+    )
+    
+    assert solver.x0 == -5.0
+    assert solver.y0 == -3.0
+    assert solver.x1 == 5.0
+    assert solver.y1 == 5.0
+    
+    solver.cleanup()
+
+
+def test_coordinate_properties():
+    """Test x_centers, y_centers, x_edges, y_edges properties."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=4, ny=4, nx_max=8, ny_max=8,
+        Lx=10.0, Ly=8.0, x0=5.0, y0=3.0
+    )
+    
+    # Check active domain coordinates
+    x_centers = solver.x_centers
+    y_centers = solver.y_centers
+    x_edges = solver.x_edges
+    y_edges = solver.y_edges
+    
+    # Correct lengths
+    assert len(x_centers) == 4
+    assert len(y_centers) == 4
+    assert len(x_edges) == 5
+    assert len(y_edges) == 5
+    
+    # First center should be x0 + 0.5*dx
+    dx = 10.0 / 4
+    dy = 8.0 / 4
+    assert np.isclose(x_centers[0], 5.0 + 0.5 * dx)
+    assert np.isclose(y_centers[0], 3.0 + 0.5 * dy)
+    
+    # First edge should be at x0, y0
+    assert np.isclose(x_edges[0], 5.0)
+    assert np.isclose(y_edges[0], 3.0)
+    
+    # Last edge should be at x1, y1
+    assert np.isclose(x_edges[-1], 15.0)
+    assert np.isclose(y_edges[-1], 11.0)
+    
+    solver.cleanup()
+
+
+def test_coordinate_properties_full():
+    """Test x_centers_full, y_centers_full for BC indexing."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=4, ny=4, nx_max=8, ny_max=8,
+        Lx=10.0, Ly=8.0, x0=5.0, y0=3.0
+    )
+    
+    x_full = solver.x_centers_full
+    y_full = solver.y_centers_full
+    
+    # Correct lengths (full domain)
+    assert len(x_full) == 8
+    assert len(y_full) == 8
+    
+    # BC array should match
+    assert len(solver.bc_value) == len(y_full)
+    
+    # Active region should match subset of full
+    i_start = solver.i_offset
+    i_end = solver.i_offset + solver.nx_active
+    j_start = solver.j_offset
+    j_end = solver.j_offset + solver.ny_active
+    
+    assert np.allclose(solver.x_centers, x_full[i_start:i_end])
+    assert np.allclose(solver.y_centers, y_full[j_start:j_end])
+    
+    solver.cleanup()
+
+
+def test_coordinates_update_with_grid():
+    """Test that coordinates update when grid changes."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=4, ny=4, nx_max=16, ny_max=16, Lx=10.0, Ly=10.0
+    )
+    
+    y_centers_old = solver.y_centers.copy()
+    
+    # Extend domain
+    solver.extend_to_domain(x_extent=(0.0, 10.0), y_extent=(0.0, 15.0))
+    
+    y_centers_new = solver.y_centers
+    
+    # Should have more cells
+    assert len(y_centers_new) > len(y_centers_old)
+    
+    # First cells should still match (preserved region)
+    assert np.allclose(y_centers_new[:len(y_centers_old)], y_centers_old)
+    
+    solver.cleanup()
+
+
+def test_coordinates_update_with_y_spacing():
+    """Test that coordinates update when y-spacing changes."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=4, ny=4, nx_max=8, ny_max=8, Ly=10.0
+    )
+    
+    y_centers_old = solver.y_centers.copy()
+    dy_old = solver.dy
+    
+    # Update y-spacing
+    solver.update_y_spacing(dy_new=dy_old * 1.5)
+    
+    y_centers_new = solver.y_centers
+    
+    # Spacing should have changed
+    assert np.isclose(y_centers_new[1] - y_centers_new[0], dy_old * 1.5)
+    
+    # Domain should have expanded
+    assert y_centers_new[-1] > y_centers_old[-1]
+    
+    solver.cleanup()
+
+
 def test_centered_allocation():
     """Test that initial grid is centered in pre-allocated array."""
     nx, ny = 16, 16
@@ -682,6 +835,75 @@ def test_velocity_coarsening():
     solver.cleanup()
 
 
+def test_degrade_x_resolution_factor_4():
+    """Test degradation by factor of 4."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=32, ny=16, nx_max=64, ny_max=32, Lx=10.0, Ly=10.0
+    )
+    
+    dx_old = solver.dx
+    nx_old = solver.nx_active
+    
+    ic = np.ones((32, 16))
+    solver.set_initial_condition(ic)
+    
+    u_coarse = solver.degrade_x_resolution(factor=4)
+    
+    assert solver.nx_active == nx_old // 4
+    assert np.isclose(solver.dx, dx_old * 4)
+    assert u_coarse.shape == (8, 16)
+    
+    solver.cleanup()
+
+
+def test_degrade_factor_4_averaging():
+    """Test factor=4 averages 4 cells correctly."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=16, ny=8, nx_max=32, ny_max=32, Lx=8.0, Ly=8.0
+    )
+    
+    # Create pattern: [1, 2, 3, 4, 1, 2, 3, 4, ...]
+    ic = np.zeros((16, 8))
+    for i in range(16):
+        ic[i, :] = (i % 4) + 1
+    
+    solver.set_initial_condition(ic)
+    u_coarse = solver.degrade_x_resolution(factor=4)
+    
+    # Each coarse cell should average 4 fine cells: (1+2+3+4)/4 = 2.5
+    assert np.allclose(u_coarse, 2.5, atol=1e-10)
+    
+    solver.cleanup()
+
+
+def test_degrade_invalid_factor():
+    """Test error on non-power-of-2 factor."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=16, ny=8, nx_max=32, ny_max=32
+    )
+    
+    solver.set_initial_condition(np.ones((16, 8)))
+    
+    with pytest.raises(ValueError, match="must be a power of 2"):
+        solver.degrade_x_resolution(factor=3)
+    
+    solver.cleanup()
+
+
+def test_degrade_factor_not_divisible():
+    """Test error when nx not divisible by factor."""
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=15, ny=8, nx_max=32, ny_max=32
+    )
+    
+    solver.set_initial_condition(np.ones((15, 8)))
+    
+    with pytest.raises(ValueError, match="must be divisible"):
+        solver.degrade_x_resolution(factor=4)
+    
+    solver.cleanup()
+
+
 # =============================================================================
 # 8. Error Handling Tests
 # =============================================================================
@@ -718,7 +940,7 @@ def test_odd_nx_degradation():
     
     solver.set_initial_condition(np.ones((15, 8)))
     
-    with pytest.raises(ValueError, match="must be even"):
+    with pytest.raises(ValueError, match="must be divisible"):
         solver.degrade_x_resolution()
     
     solver.cleanup()

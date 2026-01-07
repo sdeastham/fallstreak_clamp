@@ -6,6 +6,14 @@ from ..common import atmos_isa_mini as isa # International Standard Atmosphere
 from datetime import datetime, timedelta
 import scipy.stats
 
+try:
+    import petsc4py
+    from petsc4py import PETSc
+    PETSC_AVAILABLE = True
+except ImportError:
+    print("Warning: petsc4py not available. Falling back to base met_arbitrary functionality without PETSc.")
+    PETSC_AVAILABLE = False
+
 # Ratio of heat constants
 gamma_dry_air = 1.4
 gamma_minus_one_over_gamma = (gamma_dry_air-1.0)/gamma_dry_air
@@ -67,22 +75,48 @@ class met_obj:
         self.last_gw_draw = t_init
         self.gw_forcing_function(t_init)
 
-        try:
+        if PETSC_AVAILABLE:
+            x0 = self.grid.x_edge[0]
+            y0 = self.grid.y_edge[0]
+            x_scale = 5
+            y_scale = 2
+            solver_type = 'beuler'  # Backward Euler
+            #solver_type = 'cn'      # Crank-Nicolson
+            #solver_type = 'rk'      # Runge-Kutta
+            PETSc.Options().setValue("ts_type", solver_type)
             from ..advect2d.petsc_2d_solver import AdaptiveAdvectionDiffusion2D
-            self.advect_diff_solver = AdaptiveAdvectionDiffusion2D(
+            adsolver = AdaptiveAdvectionDiffusion2D(
                 nx=grid.nx,
                 ny=grid.ny,
-                nx_max=grid.nx * 2,
-                ny_max=grid.ny * 2,
+                nx_max=grid.nx * x_scale,
+                ny_max=grid.ny * y_scale,
                 Lx=grid.nx * grid.dx,
                 Ly=grid.ny * grid.dy,
                 Dx=self.eddy_diffusivity,
-                Dy=self.eddy_diffusivity,
-                u_face=np.zeros((grid.nx * 2 + 1,grid.ny * 2)),
-                v_face=np.zeros((grid.nx * 2,grid.ny * 2 + 1)),
-                bc_value=0.0
+                Dy=0.0, # No vertical diffusion
+                u_face=np.zeros((grid.nx * x_scale + 1,grid.ny * y_scale)),
+                v_face=np.zeros((grid.nx * x_scale,grid.ny * y_scale + 1)),
+                bc_value=0.0,
+                x0=x0,
+                y0=y0
             )
-        except ImportError:
+
+            self.advect_diff_solver = adsolver
+            # Keep track of time spent in advection
+            self.t_advection = 0.0
+            # Get full y-coordinate data so that we can determine the boundary conditions from the met
+            y_mid_full = adsolver.y_centers_full
+            # The quantity to be advected is the mixing ratio of water vapour
+            p_at_y = self.pressure_sample(y_mid_full) * 100.0 # Pa
+            T_at_y = self.adjusted_temperature_sample(y_mid_full, include_gw_offset=False)
+            p_sat_ice_at_y = atm_physics.p_sat_ice(T_at_y) # Pa
+            rhi_at_y = np.interp(y_mid_full, self.y_met, self.rhi_met)
+            p_h2o_Pa = p_sat_ice_at_y * rhi_at_y
+            h2o_vmr_full = (p_h2o_Pa / p_at_y) # mol/mol
+            adsolver.update_boundary_condition(h2o_vmr_full)
+            h2o_vmr_active = h2o_vmr_full[adsolver.j_offset:adsolver.j_offset+adsolver.ny_active]
+            adsolver.set_initial_condition(h2o_vmr_active[None,:] * np.ones((adsolver.nx_active,1)))
+        else:
             self.advect_diff_solver = None
             print("Warning: advect2d.petsc_2d_solver could not be imported. Ensure petsc4py is installed for 2D advection-diffusion capabilities.")
 
@@ -218,7 +252,7 @@ class met_obj:
             # as air advects across the domain. Since we can't actually advect the temperature
             # profile (it's fixed after initialization), we instead treat the RHi as the boundary
             # condition since this has the desired effect - ensuring that crystals which settle
-            # into new air encounter the right relative humidity.0
+            # into new air encounter the right relative humidity.
             self.rhi_met = rhi_met
         
         # Estimate the altitude of each pressure mid-point in the met data
@@ -593,6 +627,38 @@ class met_obj:
         return -1.0 * rho * g0 * (0.01 * updraft_cm_s) # Convert to m/s, then Pa/s
 
     def advect_h2o(self,dt,apply_diffusion=True):
+        if PETSC_AVAILABLE and self.advect_diff_solver is not None:
+            # Use the PETSc-based solver
+            # Update the boundary condition
+            adsolver = self.advect_diff_solver
+            # Check if the grid has changed size
+            if adsolver.ny_active != self.grid.ny or adsolver.nx_active != self.grid.nx or \
+               adsolver.x0 != self.grid.x_edge[0] or adsolver.y0 != self.grid.y_edge[0] or \
+               adsolver.x1 != self.grid.x_edge[-1] or adsolver.y1 != self.grid.y_edge[-1]: # type: ignore
+                x0 = self.grid.x_edge[0]
+                y0 = self.grid.y_edge[0]
+                x1 = self.grid.x_edge[-1]
+                y1 = self.grid.y_edge[-1]
+                domain_valid = adsolver.extend_to_domain([x0,x1],[y0,y1])
+                if not domain_valid:
+                    raise ValueError('Advection-diffusion solver could not be extended to new domain size')
+            # Update the boundary condition
+            print('WARNING: H2O boundary condition update not yet implemented for PETSc 2D solver')
+            #h2o_vmr_bc = self.h2o_1D_initial / self.air_molec_density
+            #adsolver.update_boundary_condition(h2o_vmr_bc)
+            # Update the initial condition
+            adsolver.set_initial_condition((self.h2o_molec_density / self.air_molec_density_2D).T)
+            # Set the velocity field
+            wind_speed = self.wind_sample(adsolver.y_centers_full)
+            adsolver.update_velocity(u_face = wind_speed[None,:] * np.ones((adsolver.nx_max+1,1)))
+            # Update the diffusivities
+            adsolver.Dx = self.eddy_diffusivity
+            adsolver.Dy = 0.0 # No vertical diffusion
+            _, h2o_vmr_new = adsolver.solve(t0=0,tf=dt, dt=dt)
+            self.h2o_molec_density = h2o_vmr_new.T * self.air_molec_density_2D
+            # Force recomputation of RHi on next request
+            self.reset_rhi()
+            return
         #wind_speed = self.shear * self.grid.y_mid
         wind_speed = self.wind_sample(self.grid.y_mid)
         dx = self.grid.dx        
@@ -644,6 +710,37 @@ class met_obj:
             else:
                 self.h2o_molec_density[i_y,:] = new_h2o.copy()
         # Force recomputation of RHi on next request
+        self.reset_rhi()
+
+    def reduce_x(self, n_reduce_x: int):
+        # Unlikely that we have a power-of-two number of cells
+        grid = self.grid
+        nx_old = grid.nx
+        dx_old = grid.dx
+        dx_new = dx_old * n_reduce_x
+        nx_new = int(np.ceil(nx_old/n_reduce_x))
+        
+        # Pad the array
+        h2o_old = np.zeros((grid.ny,nx_new*n_reduce_x))
+        h2o_old[:,:nx_old] = self.h2o_molec_density.copy()
+        for ix in range(nx_old,nx_new*n_reduce_x):
+            h2o_old[:,ix] = self.h2o_1D_initial[:]
+        # Take the average of every n_reduce_x columns
+        h2o_new = np.mean(h2o_old.reshape(grid.ny,nx_new,n_reduce_x),axis=-1)
+        
+        # Now assign and update the grid
+        x_range = [grid.x_edge[0],dx_new*nx_new+grid.x_edge[0]]
+        self.grid.update_x(x_range,dx_new,force_2d=True)
+        self.h2o_molec_density_background = np.tile(self.h2o_1D_initial[:,None],
+                                                         (1,grid.nx))
+        self.h2o_molec_density = h2o_new
+
+        if PETSC_AVAILABLE and self.advect_diff_solver is not None:
+            # Update the advection-diffusion solver
+            self.advect_diff_solver.degrade_x_resolution(n_reduce_x)
+
+        # Reset the advection arrays
+        self.stored_dt = None
         self.reset_rhi()
 
 def generate_layer(p_flight: float, T_flight: float, p_layer_base: float, layer_rhi: float,shear: float,

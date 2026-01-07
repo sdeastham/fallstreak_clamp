@@ -865,30 +865,8 @@ class simulator_obj:
         if n_reduce_x == 1:
             return
         
-        # Unlikely that we have a power-of-two number of cells
-        nx_old = self.met.grid.nx
-        dx_old = self.met.grid.dx
-        dx_new = dx_old * n_reduce_x
-        nx_new = int(np.ceil(nx_old/n_reduce_x))
-        
-        # Pad the array
-        h2o_old = np.zeros((grid.ny,nx_new*n_reduce_x))
-        h2o_old[:,:nx_old] = self.met.h2o_molec_density.copy()
-        for ix in range(nx_old,nx_new*n_reduce_x):
-            h2o_old[:,ix] = self.met.h2o_1D_initial[:]
-        # Take the average of every n_reduce_x columns
-        h2o_new = np.mean(h2o_old.reshape(grid.ny,nx_new,n_reduce_x),axis=-1)
-        
-        # Now assign and update the grid
-        x_range = [grid.x_edge[0],dx_new*nx_new+grid.x_edge[0]]
-        self.met.grid.update_x(x_range,dx_new,force_2d=True)
-        self.met.h2o_molec_density_background = np.tile(self.met.h2o_1D_initial[:,None],
-                                                         (1,grid.nx))
-        self.met.h2o_molec_density = h2o_new
-        
-        # Reset the advection arrays
-        self.met.stored_dt = None
-        self.met.reset_rhi()
+        # Let the meteorology object handle the grid change
+        self.met.reduce_x(n_reduce_x)
 
     def check_grid(self,x_buffer=5.0e3,extension_factor=1,
                    base_buffer=250.0,ceil_buffer=100.0):

@@ -43,11 +43,14 @@ class AdaptiveAdvectionDiffusion2D:
         - 1D array of length ny_max: BC varying along y-axis
     verbose : bool, optional
         Print informational messages (default False)
+    x0, y0 : float, optional
+        Physical coordinates of domain origin (default 0.0, 0.0)
     """
     
     def __init__(self, nx, ny, nx_max=None, ny_max=None,
                  Lx=10.0, Ly=10.0, Dx=0.1, Dy=0.1,
-                 u_face=None, v_face=None, bc_value=0.0, verbose=False):
+                 u_face=None, v_face=None, bc_value=0.0, verbose=False,
+                 x0=0.0, y0=0.0):
         
         # Grid parameters
         self.nx_active = nx
@@ -75,10 +78,10 @@ class AdaptiveAdvectionDiffusion2D:
             self.bc_value = bc_value.copy()
         
         # Domain extent tracking (physical coordinates)
-        self.x0 = 0.0
-        self.y0 = 0.0
-        self.x1 = Lx
-        self.y1 = Ly
+        self.x0 = x0
+        self.y0 = y0
+        self.x1 = x0 + Lx
+        self.y1 = y0 + Ly
         
         # Grid offset - maps array index to physical coordinate
         # x_physical = x0 + (i - i_offset) * dx
@@ -155,6 +158,124 @@ class AdaptiveAdvectionDiffusion2D:
         self.u_local.destroy()
         self.ts.destroy()
         self.da.destroy()
+    
+    # =========================================================================
+    # Grid coordinate properties
+    # =========================================================================
+    
+    @property
+    def x_centers(self):
+        """
+        X-coordinates of cell centers in active domain.
+        
+        Returns
+        -------
+        ndarray
+            1D array of length nx_active
+        """
+        return self.x0 + (np.arange(self.nx_active) + 0.5) * self.dx
+    
+    @property
+    def y_centers(self):
+        """
+        Y-coordinates of cell centers in active domain.
+        
+        Returns
+        -------
+        ndarray
+            1D array of length ny_active
+        """
+        return self.y0 + (np.arange(self.ny_active) + 0.5) * self.dy
+    
+    @property
+    def x_edges(self):
+        """
+        X-coordinates of cell edges in active domain.
+        
+        Returns
+        -------
+        ndarray
+            1D array of length nx_active+1 (includes both boundaries)
+        """
+        return self.x0 + np.arange(self.nx_active + 1) * self.dx
+    
+    @property
+    def y_edges(self):
+        """
+        Y-coordinates of cell edges in active domain.
+        
+        Returns
+        -------
+        ndarray
+            1D array of length ny_active+1 (includes both boundaries)
+        """
+        return self.y0 + np.arange(self.ny_active + 1) * self.dy
+    
+    @property
+    def x_centers_full(self):
+        """
+        X-coordinates of cell centers for full pre-allocated domain.
+        
+        Returns physical coordinates that each array index would have
+        if the domain were extended to fill the entire nx_max allocation,
+        based on current offset and spacing.
+        
+        Returns
+        -------
+        ndarray
+            1D array of length nx_max
+        """
+        # Physical coordinate of array index i:
+        # x_phys = x0 + (i - i_offset) * dx
+        return self.x0 + (np.arange(self.nx_max) - self.i_offset + 0.5) * self.dx
+    
+    @property
+    def y_centers_full(self):
+        """
+        Y-coordinates of cell centers for full pre-allocated domain.
+        
+        Returns physical coordinates that each array index would have
+        if the domain were extended to fill the entire ny_max allocation,
+        based on current offset and spacing.
+        
+        Useful for indexing BC array: bc_value[j] applies at y_centers_full[j].
+        
+        Returns
+        -------
+        ndarray
+            1D array of length ny_max
+        """
+        # Physical coordinate of array index j:
+        # y_phys = y0 + (j - j_offset) * dy
+        return self.y0 + (np.arange(self.ny_max) - self.j_offset + 0.5) * self.dy
+    
+    @property
+    def x_edges_full(self):
+        """
+        X-coordinates of cell edges for full pre-allocated domain.
+        
+        Returns
+        -------
+        ndarray
+            1D array of length nx_max+1
+        """
+        return self.x0 + (np.arange(self.nx_max + 1) - self.i_offset) * self.dx
+    
+    @property
+    def y_edges_full(self):
+        """
+        Y-coordinates of cell edges for full pre-allocated domain.
+        
+        Returns
+        -------
+        ndarray
+            1D array of length ny_max+1
+        """
+        return self.y0 + (np.arange(self.ny_max + 1) - self.j_offset) * self.dy
+        
+    # =========================================================================
+    # Initial conditions and solution access
+    # =========================================================================
         
     def set_initial_condition(self, u0):
         """
@@ -514,44 +635,53 @@ class AdaptiveAdvectionDiffusion2D:
         """
         return (self.x0, self.x1), (self.y0, self.y1)
         
-    def degrade_x_resolution(self):
+    def degrade_x_resolution(self, factor=2):
         """
-        Degrade (coarsen) x-resolution by factor of 2.
+        Degrade (coarsen) x-resolution by specified factor.
         Requires reinitialization as dx changes.
+        
+        Parameters
+        ----------
+        factor : int, optional
+            Coarsening factor (must be power of 2: 2, 4, 8, etc.). Default is 2.
         
         Returns
         -------
         u_coarse : ndarray
             Coarsened solution field
         """
-        if self.nx_active % 2 != 0:
-            raise ValueError("nx_active must be even for degradation")
+        # Validate factor is a power of 2
+        if factor < 1 or (factor & (factor - 1)) != 0:
+            raise ValueError(f"factor must be a power of 2 (2, 4, 8, ...), got {factor}")
+        
+        if self.nx_active % factor != 0:
+            raise ValueError(f"nx_active must be divisible by {factor} for degradation")
         
         # Extract current solution
         u_current = self.get_solution()
         
-        # Coarsen by averaging pairs of cells
-        nx_new = self.nx_active // 2
+        # Coarsen by averaging groups of cells
+        nx_new = self.nx_active // factor
         u_coarse = np.zeros((nx_new, self.ny_active))
         for i in range(nx_new):
-            u_coarse[i, :] = 0.5 * (u_current[2*i, :] + u_current[2*i+1, :])
+            u_coarse[i, :] = np.mean(u_current[factor*i:factor*(i+1), :], axis=0)
         
         # Coarsen velocity field
-        nx_max_new = self.nx_max // 2
+        nx_max_new = self.nx_max // factor
         
         u_face_coarse = np.zeros((nx_max_new+1, self.ny_max))
         for i in range(min(nx_max_new+1, nx_new+1)):
-            if 2*i < self.u_face.shape[0]:
-                u_face_coarse[i, :] = self.u_face[2*i, :]
+            if factor*i < self.u_face.shape[0]:
+                u_face_coarse[i, :] = self.u_face[factor*i, :]
         
         v_face_coarse = np.zeros((nx_max_new, self.ny_max+1))
         for i in range(min(nx_max_new, nx_new)):
-            if 2*i+1 < self.v_face.shape[0]:
-                v_face_coarse[i, :] = 0.5 * (self.v_face[2*i, :] + self.v_face[2*i+1, :])
+            if factor*(i+1) <= self.v_face.shape[0]:
+                v_face_coarse[i, :] = np.mean(self.v_face[factor*i:factor*(i+1), :], axis=0)
         
         # Reinitialize with new resolution
         if self.verbose:
-            print(f"Degrading x-resolution: nx={self.nx_active} → {nx_new} (reinitializing)")
+            print(f"Degrading x-resolution: nx={self.nx_active} → {nx_new} (factor={factor}, reinitializing)")
         params = {
             'nx': nx_new,
             'ny': self.ny_active,
@@ -561,7 +691,9 @@ class AdaptiveAdvectionDiffusion2D:
             'Ly': self.Ly,
             'Dx': self.Dx,
             'Dy': self.Dy,
-            'bc_value': self.bc_value
+            'bc_value': self.bc_value,
+            'x0': self.x0,
+            'y0': self.y0
         }
         
         # Cleanup and reinitialize
