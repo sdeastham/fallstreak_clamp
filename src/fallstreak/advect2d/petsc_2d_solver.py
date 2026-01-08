@@ -827,7 +827,7 @@ class AdaptiveAdvectionDiffusion2D:
         
         return u_out
         
-    def solve(self, t0, tf, dt):
+    def solve(self, t0, tf, dt, adaptive=False, rtol=1e-3, atol=1e-6, dt_min=None, dt_max=None):
         """
         Solve advection-diffusion equation.
         
@@ -836,7 +836,17 @@ class AdaptiveAdvectionDiffusion2D:
         t0, tf : float
             Initial and final time
         dt : float
-            Time step
+            Initial/fixed time step
+        adaptive : bool, optional
+            Use adaptive time-stepping (default False)
+        rtol : float, optional
+            Relative tolerance for adaptive stepping (default 1e-3)
+        atol : float, optional
+            Absolute tolerance for adaptive stepping (default 1e-6)
+        dt_min : float, optional
+            Minimum time step for adaptive stepping
+        dt_max : float, optional
+            Maximum time step for adaptive stepping
             
         Returns
         -------
@@ -848,7 +858,19 @@ class AdaptiveAdvectionDiffusion2D:
         self.ts.setTime(t0)
         self.ts.setTimeStep(dt)
         self.ts.setMaxTime(tf)
-        self.ts.setExactFinalTime(PETSc.TS.ExactFinalTime.MATCHSTEP)
+        
+        if adaptive:
+            # Use interpolation to hit exact final time with adaptive stepping
+            self.ts.setExactFinalTime(PETSc.TS.ExactFinalTime.INTERPOLATE)
+            # Set tolerances for error control
+            self.ts.setTolerances(rtol=rtol, atol=atol)
+            # Optionally set time step bounds
+            if dt_min is not None or dt_max is not None:
+                hmin = dt_min if dt_min is not None else dt * 1e-6
+                hmax = dt_max if dt_max is not None else dt * 1e3
+                self.ts.setStepLimits(hmin=hmin, hmax=hmax)
+        else:
+            self.ts.setExactFinalTime(PETSc.TS.ExactFinalTime.MATCHSTEP)
         
         self.ts.solve(self.u)
         

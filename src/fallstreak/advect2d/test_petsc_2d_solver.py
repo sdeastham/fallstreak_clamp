@@ -13,7 +13,7 @@ MPI tests:
 import pytest
 import numpy as np
 from petsc4py import PETSc
-from petsc_2d_solver import AdaptiveAdvectionDiffusion2D
+from fallstreak.advect2d.petsc_2d_solver import AdaptiveAdvectionDiffusion2D
 import sys
 
 # Initialize PETSc
@@ -1546,6 +1546,85 @@ def test_realistic_vertical_motion_workflow():
     assert t2 == 1.0
     assert not np.any(np.isnan(u2))
     assert np.allclose(solver.bc_value, bc_new)
+    
+    solver.cleanup()
+
+
+# =============================================================================
+# 16. Adaptive Time-Stepping Tests
+# =============================================================================
+
+def test_adaptive_timestepping():
+    """Test that adaptive time-stepping works and adjusts steps."""
+    nx, ny = 32, 32
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=nx, ny=ny, Lx=10.0, Ly=10.0, Dx=0.1, Dy=0.1
+    )
+    
+    # Moderate advection problem
+    u_face = np.ones((nx+1, ny)) * 2.0
+    v_face = np.zeros((nx, ny+1))
+    solver.update_velocity(u_face=u_face, v_face=v_face)
+    
+    # Gaussian IC
+    def gaussian_ic(X, Y):
+        return np.exp(-((X - 2.0)**2 + (Y - 5.0)**2) / 0.5)
+    
+    solver.set_initial_condition(gaussian_ic)
+    
+    # Solve with adaptive time-stepping
+    t_final, u_final = solver.solve(t0=0.0, tf=1.0, dt=0.1, adaptive=True)
+    
+    assert np.isclose(t_final, 1.0, atol=0.2), f"Expected tf=1.0, got {t_final}"
+    assert not np.any(np.isnan(u_final)), "Solution contains NaN"
+    assert not np.any(np.isinf(u_final)), "Solution contains Inf"
+    
+    solver.cleanup()
+
+
+def test_adaptive_with_tolerances():
+    """Test adaptive time-stepping with custom tolerances."""
+    nx, ny = 32, 32
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=nx, ny=ny, Lx=10.0, Ly=10.0, Dx=0.1, Dy=0.1
+    )
+    
+    # Set IC
+    solver.set_initial_condition(lambda X, Y: np.exp(-((X - 5.0)**2 + (Y - 5.0)**2)))
+    
+    # Solve with tight tolerances
+    t_final, u_final = solver.solve(
+        t0=0.0, tf=0.5, dt=0.05, 
+        adaptive=True, rtol=1e-4, atol=1e-7
+    )
+    
+    assert np.isclose(t_final, 0.5, atol=0.1)
+    assert not np.any(np.isnan(u_final))
+    
+    solver.cleanup()
+
+
+def test_adaptive_with_step_limits():
+    """Test adaptive time-stepping with dt bounds."""
+    nx, ny = 32, 32
+    solver = AdaptiveAdvectionDiffusion2D(
+        nx=nx, ny=ny, Lx=10.0, Ly=10.0, Dx=0.1, Dy=0.1
+    )
+    
+    # Set IC
+    solver.set_initial_condition(lambda X, Y: np.exp(-X**2 - Y**2))
+    
+    # Solve with step limits
+    dt = 0.1
+    t_final, u_final = solver.solve(
+        t0=0.0, tf=1.0, dt=dt,
+        adaptive=True,
+        dt_min=dt*0.1,
+        dt_max=dt*10.0
+    )
+    
+    assert np.isclose(t_final, 1.0, atol=0.2)
+    assert not np.any(np.isnan(u_final))
     
     solver.cleanup()
 

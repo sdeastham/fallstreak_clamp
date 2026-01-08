@@ -80,9 +80,9 @@ class met_obj:
             y0 = self.grid.y_edge[0]
             x_scale = 5
             y_scale = 2
-            solver_type = 'beuler'  # Backward Euler
+            solver_type = 'rk'  # Explicit Runge-Kutta (better for advection with adaptive stepping)
+            #solver_type = 'arkimex'  # ARKIMEX (IMEX)
             #solver_type = 'cn'      # Crank-Nicolson
-            #solver_type = 'rk'      # Runge-Kutta
             PETSc.Options().setValue("ts_type", solver_type)
             from ..advect2d.petsc_2d_solver import AdaptiveAdvectionDiffusion2D
             adsolver = AdaptiveAdvectionDiffusion2D(
@@ -651,10 +651,21 @@ class met_obj:
             # Set the velocity field
             wind_speed = self.wind_sample(adsolver.y_centers_full)
             adsolver.update_velocity(u_face = wind_speed[None,:] * np.ones((adsolver.nx_max+1,1)))
+            # Diagnose CFL number
+            u_max = np.max(np.abs(wind_speed))
+            dx = self.grid.dx
+            cfl = u_max * dt / dx
+            print(f'PETSc advection: u_max={u_max:.2f} m/s, dx={dx:.1f}m, dt={dt:.1f}s → CFL={cfl:.3f}')
             # Update the diffusivities
             adsolver.Dx = self.eddy_diffusivity
             adsolver.Dy = 0.0 # No vertical diffusion
-            _, h2o_vmr_new = adsolver.solve(t0=0,tf=dt, dt=dt)
+            # Use adaptive time-stepping with relaxed tolerances and smaller initial dt
+            dt_init = min(dt, 1.0)  # Start with max 1 second timestep
+            _, h2o_vmr_new = adsolver.solve(
+                t0=0, tf=dt, dt=dt_init, 
+                adaptive=True, rtol=1e-2, atol=1e-5,
+                dt_min=0.01, dt_max=dt
+            )
             self.h2o_molec_density = h2o_vmr_new.T * self.air_molec_density_2D
             # Force recomputation of RHi on next request
             self.reset_rhi()
