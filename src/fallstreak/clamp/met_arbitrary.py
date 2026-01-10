@@ -81,6 +81,10 @@ class met_obj:
             y0 = self.grid.y_edge[0]
             x_scale = 8  # 60*8=480 cells (more conservative)
             y_scale = 2  # 170*2=340 cells
+            # Diagnostic
+            print(f"Initializing PETSc-based 2D advection-diffusion solver with eddy diffusivity {self.eddy_diffusivity} m2/s")
+            print(f"Grid size: {self.grid.nx} x {self.grid.ny}, expanded to max size {self.grid.nx * x_scale} x {self.grid.ny * y_scale}")
+            print(f"Grid resolution: {self.grid.dx} m x {self.grid.dy} m")
             solver_type = 'rk'  # Explicit Runge-Kutta (better for advection with adaptive stepping)
             #solver_type = 'arkimex'  # ARKIMEX (IMEX)
             #solver_type = 'cn'      # Crank-Nicolson

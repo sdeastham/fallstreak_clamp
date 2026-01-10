@@ -143,10 +143,23 @@ class AdaptiveAdvectionDiffusion2D:
         opts = PETSc.Options()
         ts_type = opts.getString('ts_type', 'beuler')
         
+        # Setup functions based on method type
+        opts = PETSc.Options()
+        ts_type = opts.getString('ts_type', 'beuler')
+        
         explicit_methods = ['euler', 'rk']
+        imex_methods = ['arkimex']
+        
         if ts_type.lower() in explicit_methods:
+            # Purely explicit: only RHS needed
             self.ts.setRHSFunction(self.rhs_function)
+        elif ts_type.lower() in imex_methods:
+            # IMEX: need both RHS (explicit) and IFunction/IJacobian (implicit)
+            self.ts.setRHSFunction(self.rhs_function)
+            self.ts.setIFunction(self.ifunction)
+            self.ts.setIJacobian(self.ijacobian)
         else:
+            # Fully implicit: only IFunction/IJacobian needed
             self.ts.setIFunction(self.ifunction)
             self.ts.setIJacobian(self.ijacobian)
         
@@ -715,8 +728,8 @@ class AdaptiveAdvectionDiffusion2D:
         
         dx2_inv = 1.0 / (self.dx * self.dx)
         dy2_inv = 1.0 / (self.dy * self.dy)
-        dx_inv = 1.0 / (2.0 * self.dx)
-        dy_inv = 1.0 / (2.0 * self.dy)
+        dx_inv = 1.0 / self.dx
+        dy_inv = 1.0 / self.dy
         
         for i in range(xs, xe):
             for j in range(ys, ye):
@@ -733,8 +746,23 @@ class AdaptiveAdvectionDiffusion2D:
                 v_bottom = self.v_face[i, j]
                 v_top = self.v_face[i, j+1]
                 
-                advection_x = -0.5 * (u_left + u_right) * (u_arr[i+1, j] - u_arr[i-1, j]) * dx_inv
-                advection_y = -0.5 * (v_bottom + v_top) * (u_arr[i, j+1] - u_arr[i, j-1]) * dy_inv
+                # First-order upwind advection (monotonicity-preserving)
+                # Use velocity at cell center (average of faces)
+                u_avg = 0.5 * (u_left + u_right)
+                v_avg = 0.5 * (v_bottom + v_top)
+                
+                if u_avg > 0:
+                    du_dx = (u_arr[i, j] - u_arr[i-1, j]) * dx_inv
+                else:
+                    du_dx = (u_arr[i+1, j] - u_arr[i, j]) * dx_inv
+                    
+                if v_avg > 0:
+                    du_dy = (u_arr[i, j] - u_arr[i, j-1]) * dy_inv
+                else:
+                    du_dy = (u_arr[i, j+1] - u_arr[i, j]) * dy_inv
+                
+                advection_x = -u_avg * du_dx
+                advection_y = -v_avg * du_dy
                 
                 diffusion_x = self.Dx * (u_arr[i+1, j] - 2*u_arr[i, j] + u_arr[i-1, j]) * dx2_inv
                 diffusion_y = self.Dy * (u_arr[i, j+1] - 2*u_arr[i, j] + u_arr[i, j-1]) * dy2_inv
@@ -751,7 +779,11 @@ class AdaptiveAdvectionDiffusion2D:
         rhs.destroy()
         
     def ijacobian(self, ts, t, u, udot, shift, J, P):
-        """Jacobian with fixed boundaries."""
+        """
+        Jacobian with fixed boundaries.
+        Uses centered differences for smoother Newton convergence,
+        even though RHS uses upwind. This is a common linearization approach.
+        """
         (xs, xe), (ys, ye) = self.da.getRanges()
         
         dx2_inv = 1.0 / (self.dx * self.dx)
@@ -776,18 +808,23 @@ class AdaptiveAdvectionDiffusion2D:
                     P.setValueStencil(row, col, shift)
                     continue
                 
-                # Interior cells
-                diag = shift + 2*self.Dx*dx2_inv + 2*self.Dy*dy2_inv
-                
+                # Interior cells - centered difference Jacobian (smoother for Newton)
                 u_left = self.u_face[i, j]
                 u_right = self.u_face[i+1, j]
                 v_bottom = self.v_face[i, j]
                 v_top = self.v_face[i, j+1]
                 
-                val_left = -0.5*u_left*dx_inv - self.Dx*dx2_inv
-                val_right = 0.5*u_right*dx_inv - self.Dx*dx2_inv
-                val_bottom = -0.5*v_bottom*dy_inv - self.Dy*dy2_inv
-                val_top = 0.5*v_top*dy_inv - self.Dy*dy2_inv
+                u_avg = 0.5 * (u_left + u_right)
+                v_avg = 0.5 * (v_bottom + v_top)
+                
+                # Diagonal: shift + diffusion
+                diag = shift + 2*self.Dx*dx2_inv + 2*self.Dy*dy2_inv
+                
+                # Off-diagonal: advection (centered) + diffusion
+                val_left = -u_avg * dx_inv - self.Dx*dx2_inv
+                val_right = u_avg * dx_inv - self.Dx*dx2_inv
+                val_bottom = -v_avg * dy_inv - self.Dy*dy2_inv
+                val_top = v_avg * dy_inv - self.Dy*dy2_inv
                 
                 # Set stencil
                 col.i, col.j = i, j
