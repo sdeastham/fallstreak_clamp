@@ -893,7 +893,7 @@ class SplitAdvectionDiffusion2D:
     # Grid adaptation
     # =========================================================================
     
-    def degrade_x_resolution(self, factor=2):
+    def degrade_x_resolution(self, factor=2, u_coarse=None):
         """
         Degrade (coarsen) x-resolution by specified factor.
         Requires reinitialization as dx changes.
@@ -902,6 +902,9 @@ class SplitAdvectionDiffusion2D:
         ----------
         factor : int, optional
             Coarsening factor (must be power of 2: 2, 4, 8, etc.). Default is 2.
+        u_coarse : ndarray, optional
+            Pre-coarsened solution field. If provided, uses this instead of computing.
+            Shape should be (nx_new, ny_active) where nx_new = ceil(nx_active / factor).
         
         Returns
         -------
@@ -912,20 +915,25 @@ class SplitAdvectionDiffusion2D:
         if factor < 1 or (factor & (factor - 1)) != 0:
             raise ValueError(f"factor must be a power of 2 (2, 4, 8, ...), got {factor}")
         
-        if self.nx_active % factor != 0:
-            if self.verbose:
-                print(f"WARNING: Cannot degrade x-resolution: nx_active={self.nx_active} not divisible by {factor}")
-            # Return current solution unchanged
-            return self.get_solution()
-        
-        # Extract current solution
-        u_current = self.get_solution()
-        
-        # Coarsen by averaging groups of cells
-        nx_new = self.nx_active // factor
-        u_coarse = np.zeros((nx_new, self.ny_active))
-        for i in range(nx_new):
-            u_coarse[i, :] = np.mean(u_current[factor*i:factor*(i+1), :], axis=0)
+        # If pre-coarsened solution provided, use its dimensions
+        if u_coarse is not None:
+            u_coarse = np.asarray(u_coarse, dtype=float)
+            if u_coarse.shape[1] != self.ny_active:
+                raise ValueError(f"u_coarse has wrong ny: {u_coarse.shape[1]} vs {self.ny_active}")
+            nx_new = u_coarse.shape[0]
+        else:
+            # Extract current solution and coarsen it
+            u_current = self.get_solution()
+            
+            # Calculate new size using ceiling division (same as CLAMP does)
+            nx_new = int(np.ceil(self.nx_active / factor))
+            
+            # Coarsen by averaging groups of cells, handling the last group specially
+            u_coarse = np.zeros((nx_new, self.ny_active))
+            for i in range(nx_new):
+                i_start = factor * i
+                i_end = min(factor * (i + 1), self.nx_active)
+                u_coarse[i, :] = np.mean(u_current[i_start:i_end, :], axis=0)
         
         # Coarsen velocity field
         nx_max_new = self.nx_max // factor
@@ -962,6 +970,9 @@ class SplitAdvectionDiffusion2D:
         self.__init__(u_face=u_face_coarse[:nx_max_new+1, :],
                       v_face=v_face_coarse[:nx_max_new, :],
                       **params)
+        
+        # Set the coarsened solution as initial condition
+        self.set_initial_condition(u_coarse)
         
         return u_coarse
     

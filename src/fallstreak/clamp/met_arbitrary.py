@@ -801,8 +801,16 @@ class met_obj:
         self.h2o_molec_density = h2o_new
 
         if PETSC_AVAILABLE and self.advect_diff_solver is not None:
-            # Update the advection-diffusion solver
-            self.advect_diff_solver.degrade_x_resolution(n_reduce_x)
+            # Update the advection-diffusion solver to match the new CLAMP grid
+            # Convert h2o to VMR and pass to solver
+            h2o_vmr_coarse = (self.h2o_molec_density / self.air_molec_density_2D).T
+            self.advect_diff_solver.degrade_x_resolution(n_reduce_x, u_coarse=h2o_vmr_coarse)
+            
+            # Also update the solver's domain to match CLAMP's new extent
+            self.advect_diff_solver.Lx = grid.dx * grid.nx
+            self.advect_diff_solver.x0 = grid.x_edge[0]
+            self.advect_diff_solver.x1 = grid.x_edge[-1]
+            self.advect_diff_solver._update_grid_spacing()
 
         # Reset the advection arrays
         self.stored_dt = None
