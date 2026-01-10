@@ -335,6 +335,10 @@ while current_time < total_time:
         sol_min, sol_max = solution.min(), solution.max()
         print(f'Time: {current_time:.0f}s ({current_time/60:.1f} min) | Range: [{sol_min:.6f}, {sol_max:.6f}]')
 
+# Print performance summary
+if use_split_solver and hasattr(adsolver, 'print_timing_summary'):
+    adsolver.print_timing_summary()
+
 # Turn off interactive mode before saving
 if interactive_plot:
     plt.ioff()

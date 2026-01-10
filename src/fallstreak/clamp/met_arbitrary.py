@@ -655,6 +655,7 @@ class met_obj:
             #h2o_vmr_bc = self.h2o_1D_initial / self.air_molec_density
             #adsolver.update_boundary_condition(h2o_vmr_bc)
             # Update the initial condition
+            total_water_before = np.sum(self.h2o_molec_density * self.grid.area) # molec per unit length
             adsolver.set_initial_condition((self.h2o_molec_density / self.air_molec_density_2D).T)
             # Set the velocity field
             wind_speed = self.wind_sample(adsolver.y_centers_full)
@@ -675,6 +676,12 @@ class met_obj:
                 dt_min=0.01, dt_max=dt
             )
             self.h2o_molec_density = h2o_vmr_new.T * self.air_molec_density_2D
+            # Check mass conservation
+            total_water_after = np.sum(self.h2o_molec_density * self.grid.area) # molec per unit length
+            mass_diff = total_water_after - total_water_before
+            if np.abs(mass_diff) > 1.0e-6 * total_water_before:
+                print(f'WARNING: PETSc advection-diffusion solver did not conserve mass! Δmass={mass_diff:.3e} molec per unit length ({mass_diff/total_water_before*100:.3f}%)')
+                raise ValueError('PETSc advection-diffusion solver did not conserve mass')
             # Force recomputation of RHi on next request
             self.reset_rhi()
             return

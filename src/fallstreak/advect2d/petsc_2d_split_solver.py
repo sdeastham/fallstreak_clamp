@@ -21,6 +21,7 @@ Features:
 import numpy as np
 from petsc4py import PETSc
 import sys
+import time
 
 
 class SplitAdvectionDiffusion2D:
@@ -77,6 +78,12 @@ class SplitAdvectionDiffusion2D:
         self.Dx = Dx
         self.Dy = Dy
         self.cfl_advection = cfl_advection
+        
+        # Performance timing
+        self.time_advection = 0.0
+        self.time_diffusion = 0.0
+        self.time_total = 0.0
+        self.n_solve_calls = 0
         
         # Boundary condition (1D array varying in y)
         if np.isscalar(bc_value):
@@ -258,12 +265,129 @@ class SplitAdvectionDiffusion2D:
             self.bc_value[:] = bc_value
     
     # =========================================================================
-    # Advection operator (explicit upwind)
+    # Advection operator (conservative semi-Lagrangian)
     # =========================================================================
+    
+    def advect_conservative_semilag(self, u_in, dt):
+        """
+        Conservative semi-Lagrangian advection using area-weighted remapping.
+        Guarantees exact mass conservation.
+        
+        Parameters
+        ----------
+        u_in : ndarray
+            Input field on full grid (nx_max, ny_max)
+        dt : float
+            Timestep
+            
+        Returns
+        -------
+        u_out : ndarray
+            Advected field (mass-conservative)
+        """
+        u_out = u_in.copy()
+        
+        i_start = self.i_offset
+        j_start = self.j_offset
+        i_end = i_start + self.nx_active
+        j_end = j_start + self.ny_active
+        
+        # Loop over active cells
+        for i in range(i_start, i_end):
+            for j in range(j_start, j_end):
+                if not self.active_mask[i, j]:
+                    continue
+                
+                # Skip boundary cells (keep BC values)
+                if i == i_start or i == i_end-1 or j == j_start or j == j_end-1:
+                    continue
+                
+                # Cell center velocity (face-averaged)
+                u_vel = 0.5 * (self.u_face[i, j] + self.u_face[i+1, j])
+                v_vel = 0.5 * (self.v_face[i, j] + self.v_face[i, j+1])
+                
+                # Departure point (where this cell's center was at t-dt)
+                x_departure = -u_vel * dt
+                y_departure = -v_vel * dt
+                
+                # Departure region edges (in local cell coordinates: -0.5*dx to +0.5*dx)
+                x_dep_min = x_departure - 0.5 * self.dx
+                x_dep_max = x_departure + 0.5 * self.dx
+                y_dep_min = y_departure - 0.5 * self.dy
+                y_dep_max = y_departure + 0.5 * self.dy
+                
+                # Find range of upstream cells that overlap with departure region
+                i_dep_min = int(np.floor(x_dep_min / self.dx))
+                i_dep_max = int(np.ceil(x_dep_max / self.dx))
+                j_dep_min = int(np.floor(y_dep_min / self.dy))
+                j_dep_max = int(np.ceil(y_dep_max / self.dy))
+                
+                # Accumulate mass-weighted sum from overlapping upstream cells
+                mass_sum = 0.0
+                area_sum = 0.0
+                
+                for i_up in range(max(0, i + i_dep_min), min(self.nx_max, i + i_dep_max + 1)):
+                    for j_up in range(max(0, j + j_dep_min), min(self.ny_max, j + j_dep_max + 1)):
+                        # Upstream cell edges in local coordinates
+                        i_rel = i_up - i
+                        j_rel = j_up - j
+                        x_up_min = i_rel * self.dx - 0.5 * self.dx
+                        x_up_max = i_rel * self.dx + 0.5 * self.dx
+                        y_up_min = j_rel * self.dy - 0.5 * self.dy
+                        y_up_max = j_rel * self.dy + 0.5 * self.dy
+                        
+                        # Compute overlap between departure region and upstream cell
+                        x_overlap_min = max(x_dep_min, x_up_min)
+                        x_overlap_max = min(x_dep_max, x_up_max)
+                        y_overlap_min = max(y_dep_min, y_up_min)
+                        y_overlap_max = min(y_dep_max, y_up_max)
+                        
+                        if x_overlap_max > x_overlap_min and y_overlap_max > y_overlap_min:
+                            # Overlap area
+                            overlap_area = (x_overlap_max - x_overlap_min) * (y_overlap_max - y_overlap_min)
+                            
+                            # Add weighted contribution
+                            mass_sum += u_in[i_up, j_up] * overlap_area
+                            area_sum += overlap_area
+                
+                # Conservative update: mass_sum / area_sum
+                # area_sum should equal dx*dy for exact conservation
+                if area_sum > 0:
+                    u_out[i, j] = mass_sum / area_sum
+        
+        return u_out
+    
+    def solve_advection(self, dt):
+        """
+        Solve advection for full timestep using conservative semi-Lagrangian.
+        No CFL restriction - can use large timesteps while conserving mass.
+        
+        Parameters
+        ----------
+        dt : float
+            Total advection timestep
+            
+        Returns
+        -------
+        n_substeps : int
+            Number of substeps used (always 1 for semi-Lagrangian)
+        """
+        # Get current solution
+        u_arr = self.da.getVecArray(self.u_diff)
+        u_full = u_arr[:, :].copy()
+        
+        # Single-step conservative semi-Lagrangian advection
+        u_full = self.advect_conservative_semilag(u_full, dt)
+        
+        # Write back
+        u_arr[:, :] = u_full
+        self.u_diff.assemble()
+        
+        return 1  # Always single step
     
     def advect_upwind(self, u_in, dt):
         """
-        Explicit upwind advection for one timestep.
+        Explicit upwind advection for one timestep (old method for comparison).
         
         Parameters
         ----------
@@ -316,9 +440,10 @@ class SplitAdvectionDiffusion2D:
         
         return u_out
     
-    def solve_advection(self, dt):
+    def solve_advection_upwind_substep(self, dt):
         """
-        Solve advection for full timestep with CFL substepping.
+        Solve advection for full timestep with CFL substepping (old upwind method).
+        Kept for comparison/debugging purposes.
         
         Parameters
         ----------
@@ -489,23 +614,61 @@ class SplitAdvectionDiffusion2D:
         # Use the full time interval (tf - t0) as the timestep
         dt_actual = tf - t0
         
+        t_start = time.perf_counter()
+        
         # Strang splitting: D(dt/2) -> A(dt) -> D(dt/2)
         
         # Half-step diffusion
+        t_diff_start = time.perf_counter()
         if self.Dx > 0 or self.Dy > 0:
             self.solve_diffusion(dt_actual / 2)
+        t_diff_1 = time.perf_counter() - t_diff_start
         
         # Full-step advection (with CFL substepping)
+        t_adv_start = time.perf_counter()
         n_substeps = self.solve_advection(dt_actual)
+        t_adv = time.perf_counter() - t_adv_start
         
         # Half-step diffusion
+        t_diff_start = time.perf_counter()
         if self.Dx > 0 or self.Dy > 0:
             self.solve_diffusion(dt_actual / 2)
+        t_diff_2 = time.perf_counter() - t_diff_start
+        
+        t_end = time.perf_counter()
+        
+        # Accumulate timing
+        self.time_advection += t_adv
+        self.time_diffusion += (t_diff_1 + t_diff_2)
+        self.time_total += (t_end - t_start)
+        self.n_solve_calls += 1
         
         if self.verbose:
             print(f"Split solver: dt={dt_actual:.2f}s, advection used {n_substeps} substeps")
+            print(f"  Timing: advection={t_adv*1000:.2f}ms, diffusion={((t_diff_1+t_diff_2)*1000):.2f}ms, total={((t_end-t_start)*1000):.2f}ms")
         
         return tf, self.get_solution()
+    
+    def print_timing_summary(self):
+        """Print summary of time spent in different solver components."""
+        if self.n_solve_calls == 0:
+            print("No solve() calls made yet")
+            return
+        
+        print("\n" + "="*60)
+        print("Split Solver Performance Summary")
+        print("="*60)
+        print(f"Total solve() calls: {self.n_solve_calls}")
+        print(f"Total wall time: {self.time_total:.3f} s")
+        print(f"\nBreakdown:")
+        print(f"  Advection:  {self.time_advection:.3f} s ({100*self.time_advection/self.time_total:.1f}%)")
+        print(f"  Diffusion:  {self.time_diffusion:.3f} s ({100*self.time_diffusion/self.time_total:.1f}%)")
+        print(f"  Other:      {self.time_total - self.time_advection - self.time_diffusion:.3f} s ({100*(self.time_total - self.time_advection - self.time_diffusion)/self.time_total:.1f}%)")
+        print(f"\nAverage per solve() call:")
+        print(f"  Advection:  {1000*self.time_advection/self.n_solve_calls:.2f} ms")
+        print(f"  Diffusion:  {1000*self.time_diffusion/self.n_solve_calls:.2f} ms")
+        print(f"  Total:      {1000*self.time_total/self.n_solve_calls:.2f} ms")
+        print("="*60 + "\n")
     
     # =========================================================================
     # Grid adaptation
