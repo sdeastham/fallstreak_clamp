@@ -85,12 +85,16 @@ class met_obj:
             print(f"Initializing PETSc-based 2D advection-diffusion solver with eddy diffusivity {self.eddy_diffusivity} m2/s")
             print(f"Grid size: {self.grid.nx} x {self.grid.ny}, expanded to max size {self.grid.nx * x_scale} x {self.grid.ny * y_scale}")
             print(f"Grid resolution: {self.grid.dx} m x {self.grid.dy} m")
-            solver_type = 'rk'  # Explicit Runge-Kutta (better for advection with adaptive stepping)
-            #solver_type = 'arkimex'  # ARKIMEX (IMEX)
-            #solver_type = 'cn'      # Crank-Nicolson
-            PETSc.Options().setValue("ts_type", solver_type)
-            from ..advect2d.petsc_2d_solver import AdaptiveAdvectionDiffusion2D
-            adsolver = AdaptiveAdvectionDiffusion2D(
+            split_solver = True
+            if not split_solver:
+                print('Using coupled advection-diffusion solver')
+                solver_type = 'rk'  # Explicit Runge-Kutta (better for advection with adaptive stepping)
+                PETSc.Options().setValue("ts_type", solver_type)
+                from ..advect2d.petsc_2d_solver import AdaptiveAdvectionDiffusion2D as ADSolver
+            else:
+                print('Using split advection-diffusion solver')
+                from ..advect2d.petsc_2d_split_solver import SplitAdvectionDiffusion2D as ADSolver  # type: ignore
+            adsolver = ADSolver(
                 nx=grid.nx,
                 ny=grid.ny,
                 nx_max=grid.nx * x_scale,
