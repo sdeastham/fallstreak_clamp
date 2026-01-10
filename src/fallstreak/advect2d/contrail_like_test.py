@@ -22,7 +22,7 @@ lapse_rate = -1.0 * (223.15 - 216.65) / 1000.0  # K/m
 wind_shear = 6.0e-3 # s^-1
 # ARKIMEX (implicit-explicit) allows much larger timesteps than explicit RK
 # Can use CFL >> 1 since diffusion is implicit
-dt = 60.0  # seconds (ARKIMEX is stable even with CFL~18)
+dt = 60.0  # seconds (NB: CFL > 1 if dt > 3 s)
 use_split_solver = True
 
 if use_split_solver:
@@ -50,13 +50,15 @@ def wind_sample(y: np.ndarray) -> np.ndarray:
     return wind_shear * np.asarray(y)
 
 class grid_obj:
-    def __init__(self,nx:int,ny:int,dx:float,dy:float):
+    def __init__(self,nx:int,ny:int,dx:float,dy:float,x0:float=0.0,y0:float=0.0):
         self.nx = nx
         self.dx = dx
         self.ny = ny
         self.dy = dy
-        x_lim = [0, nx*dx]
-        y_lim = [-ny*dy,0]
+        self.x0 = x0
+        self.y0 = y0
+        x_lim = [x0, x0 + nx*dx]
+        y_lim = [y0, y0 + ny*dy]
         self.x_edge = np.arange(x_lim[0], x_lim[1] + (dx/2), dx)
         self.y_edge = np.arange(y_lim[0], y_lim[1] + (dy/2), dy)
     @property
@@ -76,7 +78,9 @@ grid = grid_obj(
     nx=60,
     ny=170,
     dx=50.0,
-    dy=10.0
+    dy=10.0,
+    x0=0.0,
+    y0=-1700.0,
 )
 x0 = grid.x_range[0]
 y0 = grid.y_range[0]
@@ -101,7 +105,8 @@ if use_split_solver:
         v_face=np.zeros((grid.nx * x_scale,grid.ny * y_scale + 1)),
         bc_value=0.0,
         x0=x0,
-        y0=y0
+        y0=y0,
+        verbose=False  # Disable debug output
     )
 else:
     # Full implicit-explicit solver
@@ -141,6 +146,14 @@ x_min = x_center - contrail_width / 2
 x_max = x_center + contrail_width / 2
 y_min = y_center - contrail_height / 2
 y_max = y_center + contrail_height / 2
+
+x_buffer = np.abs(wind_shear * y_min * dt * 2.0)  # Buffer distance based on wind shear and height
+print(f'Buffer distance given this level of wind shear and time step: {x_buffer} m')
+
+# Determine time at which we expect the contrail to exit the domain
+t_lost = x_max / (wind_shear * (-y_min))
+print(f'Expected departure time: {t_lost/60.0:.0f} minutes')
+
 x_indices = np.where((adsolver.x_centers >= x_min) & (adsolver.x_centers <= x_max))[0]
 y_indices = np.where((adsolver.y_centers >= y_min) & (adsolver.y_centers <= y_max))[0]
 print(f'Removing contrail region: x [{x_min},{x_max}] m, y [{y_min},{y_max}] m')
@@ -154,7 +167,20 @@ adsolver.set_initial_condition(h2o_field)
 # Setup visualization
 # Enable interactive mode for live updates
 if interactive_plot:
-    plt.ion()
+    try:
+        import os
+        # Check if DISPLAY is set (required for interactive plotting)
+        if 'DISPLAY' not in os.environ:
+            raise RuntimeError("No DISPLAY environment variable")
+        plt.ion()
+    except:
+        print("Warning: Could not enable interactive mode (no display available)")
+        print("Falling back to non-interactive 'Agg' backend")
+        interactive_plot = False
+        plt.switch_backend('Agg')
+else:
+    plt.switch_backend('Agg')
+
 fig, ax = plt.subplots(figsize=(12, 8))
 frames = []  # Store frames for video
 times = []  # Store time points
@@ -166,6 +192,66 @@ last_plot_time = -plot_interval
 
 while current_time < total_time:
 
+    # Is the "contrail" too close to the boundary?
+    # Find leftmost and rightmost columns with values < 0.95
+    solution = adsolver.get_solution()
+    initial_min, initial_max = solution.min(), solution.max()
+    print(f'Range before domain check: [{initial_min:.6f}, {initial_max:.6f}]')
+    left_col_idx = None
+    right_col_idx = None
+
+    for i in range(solution.shape[0]):
+        if np.any(solution[i, :] < 0.95):
+            left_col_idx = i
+            break
+
+    for i in range(solution.shape[0] - 1, -1, -1):
+        if np.any(solution[i, :] < 0.95):
+            right_col_idx = i
+            break
+
+    n_buffer = int(np.ceil(x_buffer / grid.dx)) # Number of grid cells in buffer zone
+    
+    domain_extended = False
+    if left_col_idx is not None and left_col_idx < n_buffer:
+        print(f'Extending grid to the left at time {current_time:.1f} s')
+        print(f'Current domain x-range: [{adsolver.x0}, {adsolver.x1}] m')
+        x0_new = adsolver.x0 - n_buffer * grid.dx
+        domain_valid = adsolver.extend_to_domain(
+            [x0_new, adsolver.x1],
+            [adsolver.y0, adsolver.y1]
+        )
+        print(f'New domain x-range: [{adsolver.x0}, {adsolver.x1}] m')
+        if not domain_valid:
+            raise ValueError('Advection-diffusion solver could not be extended to new domain size')
+        domain_extended = True
+    if right_col_idx is not None and right_col_idx > (adsolver.nx_active - n_buffer):
+        print(f'Extending grid to the right at time {current_time:.1f} s')
+        x1_new = adsolver.x1 + n_buffer * grid.dx
+        domain_valid = adsolver.extend_to_domain(
+            [adsolver.x0, x1_new],
+            [adsolver.y0, adsolver.y1]
+        )
+        if not domain_valid:
+            raise ValueError('Advection-diffusion solver could not be extended to new domain size')
+        domain_extended = True
+    
+    if domain_extended:
+        # Regenerate grid
+        grid = grid_obj(
+            nx=adsolver.nx_active,
+            ny=adsolver.ny_active,
+            dx=grid.dx,
+            dy=grid.dy,
+            x0=adsolver.x0,
+            y0=adsolver.y0
+        )
+        solution = adsolver.get_solution()
+        post_extension_min, post_extension_max = solution.min(), solution.max()
+        print(f'Range after extension: [{post_extension_min:.6f}, {post_extension_max:.6f}]')
+        assert np.isclose(initial_min, post_extension_min) and np.isclose(initial_max, post_extension_max), \
+            "Solution range changed after domain extension!"
+    
     # Check if the grid has changed size
     if adsolver.ny_active != grid.ny or adsolver.nx_active != grid.nx or \
         adsolver.x0 != grid.x_edge[0] or adsolver.y0 != grid.y_edge[0] or \
@@ -224,7 +310,10 @@ while current_time < total_time:
         # Store frame for video
         fig.canvas.draw()
         if interactive_plot:
-            plt.pause(0.01)  # Allow GUI to update
+            try:
+                plt.pause(0.01)  # Allow GUI to update
+            except:
+                pass  # Ignore errors if no display available
         # Use buffer_rgba() for newer matplotlib versions
         buf = fig.canvas.buffer_rgba()
         frame = np.asarray(buf)
@@ -351,5 +440,8 @@ fig_plotly.update_layout(
 fig_plotly.write_html('contrail_simulation.html')
 print('Interactive animated plot saved as contrail_simulation.html')
 
-if interactive_plot:
-    plt.show()
+# Note: When interactive_plot=True, figures were already displayed during simulation
+# plt.show() can cause issues after interactive drawing, so we skip it
+if not interactive_plot:
+    # Close figure to free memory in non-interactive mode
+    plt.close(fig)

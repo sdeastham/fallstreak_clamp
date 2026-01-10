@@ -508,10 +508,208 @@ class SplitAdvectionDiffusion2D:
         return tf, self.get_solution()
     
     # =========================================================================
-    # Grid adaptation (placeholder - to be implemented)
+    # Grid adaptation
     # =========================================================================
     
     def extend_to_domain(self, x_range, y_range):
-        """Placeholder for grid extension (future implementation)."""
-        print("Warning: Grid extension not yet implemented in split solver")
-        return False
+        """
+        Extend or reduce grid to cover specified sl domain.
+        Keeps existing grid cells at their physical locations, adds/removes cells at boundaries.
+        
+        Parameters
+        ----------
+        x_range : tuple (x0, x1) or list [x0, x1]
+            New domain extent in x-direction
+        y_range : tuple (y0, y1) or list [y0, y1]
+            New domain extent in y-direction
+            
+        Returns
+        -------
+        bool : True if successful (no reinit), False if requires reinit
+        
+        Notes
+        -----
+        - Grid spacing (dx, dy) remains constant
+        - Existing cells keep their exact values (no interpolation)
+        - New cells at boundaries filled with bc_value
+        - Cells are added/removed from domain edges
+        """
+        x0_new, x1_new = x_range
+        y0_new, y1_new = y_range
+        
+        if x1_new <= x0_new or y1_new <= y0_new:
+            raise ValueError("Invalid domain extent: must have x1 > x0 and y1 > y0")
+        
+        # Calculate required number of cells (preserve dx, dy)
+        nx_new = int(np.ceil((x1_new - x0_new) / self.dx))
+        ny_new = int(np.ceil((y1_new - y0_new) / self.dy))
+        
+        # Calculate new offsets to align grids
+        # Old grid: x_old[i] = x0_old + (i - i_offset_old) * dx
+        # New grid: x_new[i] = x0_new + (i - i_offset_new) * dx
+        # We want to keep cells at same physical locations where domains overlap
+        
+        # The first active cell in the old domain is at physical location x0_old
+        # and array index i_offset_old
+        # We want this same physical location to be at array index:
+        # i_offset_new + (x0_old - x0_new)/dx
+        # So: i_offset_new = i_offset_old - (x0_old - x0_new)/dx
+        i_offset_new = self.i_offset - int(np.round((self.x0 - x0_new) / self.dx))
+        j_offset_new = self.j_offset - int(np.round((self.y0 - y0_new) / self.dy))
+        
+        # Save old values before updating
+        old_nx, old_ny = self.nx_active, self.ny_active
+        old_i_offset, old_j_offset = self.i_offset, self.j_offset
+        old_x0, old_x1 = self.x0, self.x1
+        old_y0, old_y1 = self.y0, self.y1
+        
+        # Check if new grid fits in allocated space
+        i_start = i_offset_new
+        i_end = i_offset_new + nx_new
+        j_start = j_offset_new
+        j_end = j_offset_new + ny_new
+        
+        # Track the OLD data location (after any shift)
+        old_i_start_shifted = old_i_offset
+        old_i_end_shifted = old_i_offset + old_nx
+        old_j_start_shifted = old_j_offset
+        old_j_end_shifted = old_j_offset + old_ny
+        
+        # If out of bounds, shift data to recenter in allocated array
+        if i_start < 0 or i_end > self.nx_max or j_start < 0 or j_end > self.ny_max:
+            # Check if it fits at all
+            if nx_new > self.nx_max or ny_new > self.ny_max:
+                if self.verbose:
+                    print(f"Warning: New domain size ({nx_new}, {ny_new}) exceeds "
+                          f"allocated space ({self.nx_max}, {self.ny_max})")
+                return False
+            
+            # Shift data to recenter
+            if self.verbose:
+                print(f"  Shifting data: array indices [{i_start}:{i_end}, {j_start}:{j_end}] "
+                      f"→ centered in [0:{self.nx_max}, 0:{self.ny_max}]")
+            
+            # Calculate shift to center the new domain
+            i_shift = -i_start + (self.nx_max - nx_new) // 2
+            j_shift = -j_start + (self.ny_max - ny_new) // 2
+            
+            # Copy old data to new position
+            u_arr = self.da.getVecArray(self.u_diff)
+            u_copy = u_arr[:, :].copy()
+            
+            # Clear array with BC values
+            u_arr[:, :] = self.bc_value[None, :]
+            
+            # Write back shifted data (only from old active region)
+            old_i_start = old_i_offset
+            old_i_end = old_i_offset + old_nx
+            old_j_start = old_j_offset
+            old_j_end = old_j_offset + old_ny
+            
+            for i in range(old_i_start, old_i_end):
+                for j in range(old_j_start, old_j_end):
+                    i_new = i + i_shift
+                    j_new = j + j_shift
+                    if 0 <= i_new < self.nx_max and 0 <= j_new < self.ny_max:
+                        u_arr[i_new, j_new] = u_copy[i, j]
+            
+            self.u_diff.assemble()
+            
+            # Update tracking of old data location after shift
+            old_i_start_shifted = old_i_start + i_shift
+            old_i_end_shifted = old_i_end + i_shift
+            old_j_start_shifted = old_j_start + j_shift
+            old_j_end_shifted = old_j_end + j_shift
+            
+            # Update offsets after shift
+            i_offset_new += i_shift
+            j_offset_new += j_shift
+            i_start = i_offset_new
+            i_end = i_offset_new + nx_new
+            j_start = j_offset_new
+            j_end = j_offset_new + ny_new
+        
+        # Update domain info
+        self.nx_active = nx_new
+        self.ny_active = ny_new
+        self.i_offset = i_offset_new
+        self.j_offset = j_offset_new
+        self.x0, self.x1 = x0_new, x1_new
+        self.y0, self.y1 = y0_new, y1_new
+        self.Lx = x1_new - x0_new
+        self.Ly = y1_new - y0_new
+        
+        # Update grid spacing (should be unchanged, but recalculate for safety)
+        self._update_grid_spacing()
+        
+        # Update active mask
+        self.active_mask[:, :] = False
+        self.active_mask[i_offset_new:i_offset_new+nx_new, 
+                        j_offset_new:j_offset_new+ny_new] = True
+        
+        # Initialize new cells (cells in new domain but not in old domain)
+        # Only fill cells that are outside the old active region in array indices
+        u_arr = self.da.getVecArray(self.u_diff)
+        
+        # DEBUG: Check current data range
+        old_data_min = np.min(u_arr[old_i_start_shifted:old_i_end_shifted, 
+                                     old_j_start_shifted:old_j_end_shifted])
+        old_data_max = np.max(u_arr[old_i_start_shifted:old_i_end_shifted, 
+                                     old_j_start_shifted:old_j_end_shifted])
+        if self.verbose:
+            print(f"  Old data range before filling new cells: [{old_data_min:.6f}, {old_data_max:.6f}]")
+            print(f"  Old data location: [{old_i_start_shifted}:{old_i_end_shifted}, {old_j_start_shifted}:{old_j_end_shifted}]")
+            print(f"  New active region: [{i_offset_new}:{i_offset_new+nx_new}, {j_offset_new}:{j_offset_new+ny_new}]")
+        
+        # Set all inactive cells to bc_value (but don't touch old data region)
+        for i in range(self.nx_max):
+            for j in range(self.ny_max):
+                if not self.active_mask[i, j]:
+                    # Only set to bc_value if this is NOT part of the old data
+                    if not (old_i_start_shifted <= i < old_i_end_shifted and 
+                            old_j_start_shifted <= j < old_j_end_shifted):
+                        u_arr[i, j] = self.bc_value[j]
+        
+        # Then, for cells in the new active region, only initialize those that were
+        # NOT in the old active region (by array index after any shifting)
+        n_new_cells = 0
+        for i in range(i_offset_new, i_offset_new + nx_new):
+            for j in range(j_offset_new, j_offset_new + ny_new):
+                # Check if this array index was NOT in the old active region
+                # (using the shifted positions if data was moved)
+                if not (old_i_start_shifted <= i < old_i_end_shifted and 
+                        old_j_start_shifted <= j < old_j_end_shifted):
+                    # New cell: initialize to bc_value
+                    u_arr[i, j] = self.bc_value[j]
+                    n_new_cells += 1
+        
+        if self.verbose:
+            print(f"  Initialized {n_new_cells} new cells with bc_value")
+        
+        self.u_diff.assemble()
+        
+        # DEBUG: Check final data range
+        new_data_min = np.min(u_arr[i_offset_new:i_offset_new+nx_new, 
+                                     j_offset_new:j_offset_new+ny_new])
+        new_data_max = np.max(u_arr[i_offset_new:i_offset_new+nx_new, 
+                                     j_offset_new:j_offset_new+ny_new])
+        if self.verbose:
+            print(f"  Final data range: [{new_data_min:.6f}, {new_data_max:.6f}]")
+        
+        if self.verbose:
+            print(f"Domain updated: [{self.x0:.2f}, {self.x1:.2f}] × [{self.y0:.2f}, {self.y1:.2f}]")
+            print(f"  Grid: ({old_nx}, {old_ny}) → ({nx_new}, {ny_new})")
+            print(f"  Array indices: [{i_offset_new}:{i_offset_new+nx_new}, {j_offset_new}:{j_offset_new+ny_new}]")
+        
+        return True
+    
+    def get_domain_extent(self):
+        """
+        Get current domain extents.
+        
+        Returns
+        -------
+        x_extent, y_extent : tuple
+            Domain bounds as ([x0, x1], [y0, y1])
+        """
+        return (self.x0, self.x1), (self.y0, self.y1)
