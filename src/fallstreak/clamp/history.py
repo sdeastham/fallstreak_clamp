@@ -206,6 +206,63 @@ class history_data_obj:
                 ylabel += '$^2$'
             ax.set_ylabel(ylabel)
         return f, ax_arr
+    
+    def quickplot_slice(self,ax_arr=None,time=3600.0,**kwargs):
+        import matplotlib.pyplot as plt
+        if time > np.nanmax(self.t):
+            print('Requested time for quickplot_slice exceeds stored time range.')
+            return ax_arr.ravel()[0].figure if ax_arr is not None else None, ax_arr
+        if ax_arr is None:
+            f, ax_arr = plt.subplots(2,2,figsize=(12,12),sharey=True,sharex=True)
+        else:
+            f = ax_arr.ravel()[0].figure
+        t_idx = np.nanargmin(np.abs(self.t - time))
+        hours = int(self.t[t_idx] // 3600)
+        minutes = int((self.t[t_idx] % 3600) // 60)
+        seconds = int(self.t[t_idx] % 60)
+        time_label = f't={hours:02d}:{minutes:02d}:{seconds:02d}'
+        x_edge = self.x_edge[t_idx]
+        y_edge = self.y_edge[t_idx]
+        if self.store_iwc:
+            im = ax_arr[0,0].pcolormesh(x_edge,y_edge,self.iwc_grid[t_idx]*1.0e6,**kwargs)
+            cb = plt.colorbar(im,ax=ax_arr[0,0])
+            cb.set_label('IWC, mg/m$^3$')
+            ax_arr[0,0].set_title(f'IWC at {time_label}')
+        else:
+            ax_arr[0,1].text(0.5, 0.5, '2D IWC data not stored', 
+                             ha='center', va='center', transform=ax_arr[0,1].transAxes)
+        if self.store_rhi:
+            import matplotlib.colors as mcolors
+            rhi_data = self.rhi_grid[t_idx]*100.0
+            # Create a diverging colormap centered at 100%
+            norm = mcolors.TwoSlopeNorm(vmin=kwargs.get('vmin', np.min(rhi_data)), vcenter=100.0, vmax=kwargs.get('vmax', np.max(rhi_data)))
+            kwargs_copy = kwargs.copy()
+            kwargs_copy.pop('vmin', None)
+            kwargs_copy.pop('vmax', None)
+            im = ax_arr[0,1].pcolormesh(x_edge,y_edge,rhi_data, cmap='RdBu_r', norm=norm, **kwargs_copy)
+            cb = plt.colorbar(im,ax=ax_arr[0,1])
+            cb.set_label('RHi, %')
+            ax_arr[0,1].set_title(f'RHi at {time_label}')
+        else:
+            ax_arr[0,1].text(0.5, 0.5, '2D RHi data not stored', 
+                             ha='center', va='center', transform=ax_arr[0,1].transAxes)
+        if self.store_radius:
+            im = ax_arr[1,0].pcolormesh(x_edge,y_edge,self.r_grid[t_idx]*1.0e6,**kwargs)
+            cb = plt.colorbar(im,ax=ax_arr[1,0])
+            cb.set_label('Radius, µm')
+            ax_arr[1,0].set_title(f'Radius at {time_label}')
+        else:
+            ax_arr[1,0].text(0.5, 0.5, '2D radius data not stored', 
+                             ha='center', va='center', transform=ax_arr[1,0].transAxes)
+        if self.store_ndens:
+            im = ax_arr[1,1].pcolormesh(x_edge,y_edge,self.ndens_grid[t_idx],**kwargs)
+            cb = plt.colorbar(im,ax=ax_arr[1,1])
+            cb.set_label('Number density, #/m$^3$')
+            ax_arr[1,1].set_title(f'Number density at {time_label}')
+        else:
+            ax_arr[1,1].text(0.5, 0.5, '2D number density data not stored', 
+                     ha='center', va='center', transform=ax_arr[1,1].transAxes)
+        return f, ax_arr
 
     @property
     def store_2d(self):
