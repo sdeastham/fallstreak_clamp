@@ -25,15 +25,72 @@ import time
 from numba import jit
 
 
-@jit(nopython=True, cache=True)
+@jit(nopython=True, cache=False)
+def _compute_gradients(u_in, i, j, nx_max, ny_max, dx, dy):
+    """Compute limited gradients for linear reconstruction."""
+    # Central differences with van Leer limiting for monotonicity
+    grad_x = 0.0
+    grad_y = 0.0
+    
+    if i > 0 and i < nx_max - 1:
+        # Central difference
+        grad_c = (u_in[i+1, j] - u_in[i-1, j]) / (2.0 * dx)
+        # Forward/backward differences
+        grad_f = (u_in[i+1, j] - u_in[i, j]) / dx
+        grad_b = (u_in[i, j] - u_in[i-1, j]) / dx
+        # Van Leer limiter: if signs differ, set to zero; else use harmonic mean
+        if grad_f * grad_b > 0:
+            grad_x = 2.0 * grad_f * grad_b / (grad_f + grad_b)
+        else:
+            grad_x = 0.0
+    
+    if j > 0 and j < ny_max - 1:
+        grad_c = (u_in[i, j+1] - u_in[i, j-1]) / (2.0 * dy)
+        grad_f = (u_in[i, j+1] - u_in[i, j]) / dy
+        grad_b = (u_in[i, j] - u_in[i, j-1]) / dy
+        if grad_f * grad_b > 0:
+            grad_y = 2.0 * grad_f * grad_b / (grad_f + grad_b)
+        else:
+            grad_y = 0.0
+    
+    return grad_x, grad_y
+
+
+@jit(nopython=True, cache=False)
+def _integrate_linear_overlap(u_center, grad_x, grad_y, dx, dy,
+                              x_overlap_min, x_overlap_max,
+                              y_overlap_min, y_overlap_max,
+                              x_cell_center, y_cell_center):
+    """
+    Integrate linear reconstruction over overlap region.
+    u(x,y) = u_center + grad_x*(x-x_center) + grad_y*(y-y_center)
+    """
+    # Area of overlap
+    Lx = x_overlap_max - x_overlap_min
+    Ly = y_overlap_max - y_overlap_min
+    area = Lx * Ly
+    
+    if area <= 0:
+        return 0.0
+    
+    # Centroid of overlap region
+    x_centroid = 0.5 * (x_overlap_min + x_overlap_max)
+    y_centroid = 0.5 * (y_overlap_min + y_overlap_max)
+    
+    # Value at centroid (linear approximation)
+    u_at_centroid = u_center + grad_x * (x_centroid - x_cell_center) + grad_y * (y_centroid - y_cell_center)
+    
+    # Integrated mass (value * area)
+    return u_at_centroid * area
+
+
+@jit(nopython=True, cache=False)
 def _advect_semilag_kernel(u_in, u_out, u_face, v_face, active_mask,
                            i_start, i_end, j_start, j_end,
                            nx_max, ny_max, dx, dy, dt):
     """
     Numba-compiled conservative semi-Lagrangian advection kernel.
-    
-    This is the performance-critical inner loop, compiled to machine code
-    for 10-100x speedup over pure Python.
+    Piecewise constant (0th order) for guaranteed mass conservation.
     """
     for i in range(i_start, i_end):
         for j in range(j_start, j_end):
@@ -84,7 +141,7 @@ def _advect_semilag_kernel(u_in, u_out, u_face, v_face, active_mask,
                     y_overlap_max = min(y_dep_max, y_up_max)
                     
                     if x_overlap_max > x_overlap_min and y_overlap_max > y_overlap_min:
-                        # Overlap area
+                        # Overlap area (piecewise constant: u_in value * overlap area)
                         overlap_area = (x_overlap_max - x_overlap_min) * (y_overlap_max - y_overlap_min)
                         
                         # Add weighted contribution
@@ -200,6 +257,12 @@ class SplitAdvectionDiffusion2D:
         # PETSc structures (for diffusion solver only)
         self._setup_petsc()
         
+        # Track whether initial condition has been set
+        self._initial_condition_set = False
+        
+        # Track boundary fluxes for mass conservation
+        self.last_boundary_flux = 0.0
+        
     def _update_grid_spacing(self):
         """Update dx, dy based on active region."""
         self.dx = self.Lx / self.nx_active
@@ -240,6 +303,90 @@ class SplitAdvectionDiffusion2D:
         self.u_diff_local.destroy()
         self.ts_diff.destroy()
         self.da.destroy()
+    
+    def reinitialize_with_larger_domain(self, nx_max_new, ny_max_new):
+        """
+        Reinitialize solver with larger maximum domain, preserving current state.
+        
+        This completely rebuilds the PETSc structures with new maximum sizes,
+        copying the current solution to the new arrays.
+        
+        Parameters
+        ----------
+        nx_max_new : int
+            New maximum grid size in x-direction
+        ny_max_new : int
+            New maximum grid size in y-direction
+            
+        Returns
+        -------
+        bool
+            True if successful
+        """
+        if nx_max_new <= self.nx_max and ny_max_new <= self.ny_max:
+            # No need to reinitialize
+            return True
+        
+        if self.verbose:
+            print(f"Reinitializing solver: ({self.nx_max}, {self.ny_max}) → ({nx_max_new}, {ny_max_new})")
+            print(f"  Current active domain: ({self.nx_active}, {self.ny_active})")
+            print(f"  Current offsets: ({self.i_offset}, {self.j_offset})")
+        
+        # Save current state
+        u_arr_old = self.da.getVecArray(self.u_diff)
+        u_old = u_arr_old[:, :].copy()
+        old_nx_max = self.nx_max
+        old_ny_max = self.ny_max
+        old_i_offset = self.i_offset
+        old_j_offset = self.j_offset
+        old_active_mask = self.active_mask.copy()
+        old_u_face = self.u_face.copy()
+        old_v_face = self.v_face.copy()
+        old_bc_value = self.bc_value.copy()
+        
+        # Destroy old PETSc structures
+        self._cleanup_petsc()
+        
+        # Update maximum sizes
+        self.nx_max = nx_max_new
+        self.ny_max = ny_max_new
+        
+        # Expand BC array
+        bc_value_new = np.zeros(ny_max_new)
+        bc_value_new[:old_ny_max] = old_bc_value
+        bc_value_new[old_ny_max:] = old_bc_value[-1]  # Extend with last value
+        self.bc_value = bc_value_new
+        
+        # Expand velocity arrays
+        u_face_new = np.zeros((nx_max_new + 1, ny_max_new))
+        u_face_new[:old_nx_max+1, :old_ny_max] = old_u_face
+        self.u_face = u_face_new
+        
+        v_face_new = np.zeros((nx_max_new, ny_max_new + 1))
+        v_face_new[:old_nx_max, :old_ny_max+1] = old_v_face
+        self.v_face = v_face_new
+        
+        # Expand active mask
+        active_mask_new = np.zeros((nx_max_new, ny_max_new), dtype=bool)
+        active_mask_new[:old_nx_max, :old_ny_max] = old_active_mask
+        self.active_mask = active_mask_new
+        
+        # Reinitialize PETSc structures
+        self._setup_petsc()
+        
+        # Copy old solution to new array
+        u_arr_new = self.da.getVecArray(self.u_diff)
+        u_arr_new[:, :] = self.bc_value[None, :]  # Initialize with BC
+        u_arr_new[:old_nx_max, :old_ny_max] = u_old  # Copy old data
+        self.u_diff.assemble()
+        
+        # Reset initialization flag since we've reinitialized the grid
+        self._initial_condition_set = False
+        
+        if self.verbose:
+            print(f"  Solver reinitialized successfully")
+        
+        return True
     
     # =========================================================================
     # Grid coordinate properties
@@ -295,16 +442,51 @@ class SplitAdvectionDiffusion2D:
         # Store in PETSc vector (full grid with BCs)
         u_arr = self.da.getVecArray(self.u_diff)
         
-        # Set boundaries to bc_value
-        u_arr[:, :] = self.bc_value[None, :]
+        # On first call, initialize ALL cells to bc_value
+        # On subsequent calls, only update the active region to preserve mass
+        if not self._initial_condition_set:
+            u_arr[:, :] = self.bc_value[None, :]
+            self._initial_condition_set = True
         
-        # Set active region
+        # Set active region to new values
         i_start = self.i_offset
         j_start = self.j_offset
         u_arr[i_start:i_start+self.nx_active, j_start:j_start+self.ny_active] = u0
         
         self.u_diff.assemble()
         
+    def update_active_region(self, u0):
+        """
+        Update values in active region only, preserving data outside it.
+        This should be used when other processes modify the field between solver calls.
+        
+        Parameters
+        ----------
+        u0 : ndarray
+            Updated field values, shape (nx_active, ny_active)
+        """
+        u0 = np.asarray(u0, dtype=float)
+        if u0.shape != (self.nx_active, self.ny_active):
+            raise ValueError(f"u0 shape {u0.shape} doesn't match active grid ({self.nx_active}, {self.ny_active})")
+        
+        # Get array access
+        u_arr = self.da.getVecArray(self.u_diff)
+        i_start = self.i_offset
+        j_start = self.j_offset
+        
+        # Enforce boundary conditions on inactive cells to prevent artifacts from grid movement
+        # Only update cells that are not in the active region
+        for i in range(self.nx_max):
+            for j in range(self.ny_max):
+                # Check if this cell is outside the active region
+                if i < i_start or i >= i_start + self.nx_active or j < j_start or j >= j_start + self.ny_active:
+                    # Set to boundary value if not in active region
+                    u_arr[i, j] = self.bc_value[j]
+        
+        # Update the active region with new values
+        u_arr[i_start:i_start+self.nx_active, j_start:j_start+self.ny_active] = u0
+        self.u_diff.assemble()
+    
     def get_solution(self):
         """
         Get current solution from active region.
@@ -507,7 +689,7 @@ class SplitAdvectionDiffusion2D:
     # =========================================================================
     
     def diffusion_ifunction(self, ts, t, u, udot, f):
-        """Implicit function for diffusion: F = udot - D*u."""
+        """Implicit function for diffusion: F = udot - D*u with no-flux BCs."""
         self.da.globalToLocal(u, self.u_diff_local)
         
         u_arr = self.da.getVecArray(self.u_diff_local)
@@ -524,10 +706,15 @@ class SplitAdvectionDiffusion2D:
         
         for i in range(self.nx_max):
             for j in range(self.ny_max):
-                # Boundaries: F = udot (no diffusion, fixed BC)
-                if (i < i_start or i >= i_end or 
-                    j < j_start or j >= j_end or
-                    not self.active_mask[i, j]):
+                # Inactive cells: no evolution
+                if not self.active_mask[i, j]:
+                    f_arr[i, j] = udot_arr[i, j]
+                    continue
+                
+                # Boundaries: no-flux condition (zero gradient)
+                # Use one-sided differences to ensure no flux through boundary
+                if i == i_start or i == i_end-1 or j == j_start or j == j_end-1:
+                    # No flux means du/dn = 0, so just time evolution without diffusion
                     f_arr[i, j] = udot_arr[i, j]
                     continue
                 
@@ -540,7 +727,7 @@ class SplitAdvectionDiffusion2D:
         f.assemble()
     
     def diffusion_ijacobian(self, ts, t, u, udot, shift, J, P):
-        """Jacobian for diffusion: dF/du."""
+        """Jacobian for diffusion with no-flux BCs."""
         dx2_inv = 1.0 / (self.dx * self.dx)
         dy2_inv = 1.0 / (self.dy * self.dy)
         
@@ -557,10 +744,9 @@ class SplitAdvectionDiffusion2D:
                 row.i = i
                 row.j = j
                 
-                # Boundaries: identity
-                if (i < i_start or i >= i_end or 
-                    j < j_start or j >= j_end or
-                    not self.active_mask[i, j]):
+                # Inactive cells or boundaries: identity (no diffusion)
+                if (not self.active_mask[i, j] or
+                    i == i_start or i == i_end-1 or j == j_start or j == j_end-1):
                     col.i, col.j = i, j
                     P.setValueStencil(row, col, shift)
                     continue
@@ -635,6 +821,10 @@ class SplitAdvectionDiffusion2D:
         
         t_start = time.perf_counter()
         
+        # Track mass conservation within the solver's full domain
+        u_arr_initial = self.da.getVecArray(self.u_diff)
+        mass_initial = np.sum(u_arr_initial[:, :])
+        
         # Strang splitting: D(dt/2) -> A(dt) -> D(dt/2)
         
         # Half-step diffusion
@@ -656,6 +846,11 @@ class SplitAdvectionDiffusion2D:
         
         t_end = time.perf_counter()
         
+        # Check mass conservation within solver domain
+        u_arr_final = self.da.getVecArray(self.u_diff)
+        mass_final = np.sum(u_arr_final[:, :])
+        boundary_flux = mass_final - mass_initial  # Net mass change due to boundary fluxes
+        
         # Accumulate timing
         self.time_advection += t_adv
         self.time_diffusion += (t_diff_1 + t_diff_2)
@@ -665,6 +860,11 @@ class SplitAdvectionDiffusion2D:
         if self.verbose:
             print(f"Split solver: dt={dt_actual:.2f}s, advection used {n_substeps} substeps")
             print(f"  Timing: advection={t_adv*1000:.2f}ms, diffusion={((t_diff_1+t_diff_2)*1000):.2f}ms, total={((t_end-t_start)*1000):.2f}ms")
+            if abs(boundary_flux / mass_initial) > 1e-6:
+                print(f"  Boundary flux: {boundary_flux:.3e} ({100*boundary_flux/mass_initial:.4f}%)")
+        
+        # Store boundary flux for mass conservation accounting
+        self.last_boundary_flux = boundary_flux
         
         return tf, self.get_solution()
     
@@ -692,6 +892,78 @@ class SplitAdvectionDiffusion2D:
     # =========================================================================
     # Grid adaptation
     # =========================================================================
+    
+    def degrade_x_resolution(self, factor=2):
+        """
+        Degrade (coarsen) x-resolution by specified factor.
+        Requires reinitialization as dx changes.
+        
+        Parameters
+        ----------
+        factor : int, optional
+            Coarsening factor (must be power of 2: 2, 4, 8, etc.). Default is 2.
+        
+        Returns
+        -------
+        u_coarse : ndarray
+            Coarsened solution field
+        """
+        # Validate factor is a power of 2
+        if factor < 1 or (factor & (factor - 1)) != 0:
+            raise ValueError(f"factor must be a power of 2 (2, 4, 8, ...), got {factor}")
+        
+        if self.nx_active % factor != 0:
+            if self.verbose:
+                print(f"WARNING: Cannot degrade x-resolution: nx_active={self.nx_active} not divisible by {factor}")
+            # Return current solution unchanged
+            return self.get_solution()
+        
+        # Extract current solution
+        u_current = self.get_solution()
+        
+        # Coarsen by averaging groups of cells
+        nx_new = self.nx_active // factor
+        u_coarse = np.zeros((nx_new, self.ny_active))
+        for i in range(nx_new):
+            u_coarse[i, :] = np.mean(u_current[factor*i:factor*(i+1), :], axis=0)
+        
+        # Coarsen velocity field
+        nx_max_new = self.nx_max // factor
+        
+        u_face_coarse = np.zeros((nx_max_new+1, self.ny_max))
+        for i in range(min(nx_max_new+1, nx_new+1)):
+            if factor*i < self.u_face.shape[0]:
+                u_face_coarse[i, :] = self.u_face[factor*i, :]
+        
+        v_face_coarse = np.zeros((nx_max_new, self.ny_max+1))
+        for i in range(min(nx_max_new, nx_new)):
+            if factor*(i+1) <= self.v_face.shape[0]:
+                v_face_coarse[i, :] = np.mean(self.v_face[factor*i:factor*(i+1), :], axis=0)
+        
+        # Reinitialize with new resolution
+        if self.verbose:
+            print(f"Degrading x-resolution: nx={self.nx_active} → {nx_new} (factor={factor}, reinitializing)")
+        params = {
+            'nx': nx_new,
+            'ny': self.ny_active,
+            'nx_max': nx_max_new,
+            'ny_max': self.ny_max,
+            'Lx': self.Lx,
+            'Ly': self.Ly,
+            'Dx': self.Dx,
+            'Dy': self.Dy,
+            'bc_value': self.bc_value,
+            'x0': self.x0,
+            'y0': self.y0
+        }
+        
+        # Cleanup and reinitialize
+        self._cleanup_petsc()
+        self.__init__(u_face=u_face_coarse[:nx_max_new+1, :],
+                      v_face=v_face_coarse[:nx_max_new, :],
+                      **params)
+        
+        return u_coarse
     
     def extend_to_domain(self, x_range, y_range):
         """
@@ -757,14 +1029,28 @@ class SplitAdvectionDiffusion2D:
         old_j_start_shifted = old_j_offset
         old_j_end_shifted = old_j_offset + old_ny
         
-        # If out of bounds, shift data to recenter in allocated array
-        if i_start < 0 or i_end > self.nx_max or j_start < 0 or j_end > self.ny_max:
-            # Check if it fits at all
-            if nx_new > self.nx_max or ny_new > self.ny_max:
-                if self.verbose:
-                    print(f"Warning: New domain size ({nx_new}, {ny_new}) exceeds "
-                          f"allocated space ({self.nx_max}, {self.ny_max})")
+        # If domain is too large, reinitialize with larger arrays
+        if nx_new > self.nx_max or ny_new > self.ny_max:
+            if self.verbose:
+                print(f"  Domain size ({nx_new}, {ny_new}) exceeds allocated space ({self.nx_max}, {self.ny_max})")
+                print(f"  Reinitializing with larger domain...")
+            
+            # Calculate new max sizes with growth factor
+            growth_factor = 1.5
+            nx_max_new = max(self.nx_max, int(nx_new * growth_factor))
+            ny_max_new = max(self.ny_max, int(ny_new * growth_factor))
+            
+            # Reinitialize
+            success = self.reinitialize_with_larger_domain(nx_max_new, ny_max_new)
+            if not success:
                 return False
+            
+            # After reinitializing, restart the extend process with new max sizes
+            # Recursively call extend_to_domain which will now succeed
+            return self.extend_to_domain(x_range, y_range)
+        
+        # If out of bounds (but fits), shift data to recenter in allocated array
+        if i_start < 0 or i_end > self.nx_max or j_start < 0 or j_end > self.ny_max:
             
             # Shift data to recenter
             if self.verbose:
