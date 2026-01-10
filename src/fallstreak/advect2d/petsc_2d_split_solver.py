@@ -22,6 +22,78 @@ import numpy as np
 from petsc4py import PETSc
 import sys
 import time
+from numba import jit
+
+
+@jit(nopython=True, cache=True)
+def _advect_semilag_kernel(u_in, u_out, u_face, v_face, active_mask,
+                           i_start, i_end, j_start, j_end,
+                           nx_max, ny_max, dx, dy, dt):
+    """
+    Numba-compiled conservative semi-Lagrangian advection kernel.
+    
+    This is the performance-critical inner loop, compiled to machine code
+    for 10-100x speedup over pure Python.
+    """
+    for i in range(i_start, i_end):
+        for j in range(j_start, j_end):
+            # Skip inactive or boundary cells
+            if not active_mask[i, j]:
+                continue
+            if i == i_start or i == i_end-1 or j == j_start or j == j_end-1:
+                continue
+            
+            # Cell center velocity (face-averaged)
+            u_vel = 0.5 * (u_face[i, j] + u_face[i+1, j])
+            v_vel = 0.5 * (v_face[i, j] + v_face[i, j+1])
+            
+            # Departure point (where this cell's center was at t-dt)
+            x_departure = -u_vel * dt
+            y_departure = -v_vel * dt
+            
+            # Departure region edges (in local cell coordinates)
+            x_dep_min = x_departure - 0.5 * dx
+            x_dep_max = x_departure + 0.5 * dx
+            y_dep_min = y_departure - 0.5 * dy
+            y_dep_max = y_departure + 0.5 * dy
+            
+            # Find range of upstream cells that overlap with departure region
+            i_dep_min = int(np.floor(x_dep_min / dx))
+            i_dep_max = int(np.ceil(x_dep_max / dx))
+            j_dep_min = int(np.floor(y_dep_min / dy))
+            j_dep_max = int(np.ceil(y_dep_max / dy))
+            
+            # Accumulate mass-weighted sum from overlapping upstream cells
+            mass_sum = 0.0
+            area_sum = 0.0
+            
+            for i_up in range(max(0, i + i_dep_min), min(nx_max, i + i_dep_max + 1)):
+                for j_up in range(max(0, j + j_dep_min), min(ny_max, j + j_dep_max + 1)):
+                    # Upstream cell edges in local coordinates
+                    i_rel = i_up - i
+                    j_rel = j_up - j
+                    x_up_min = i_rel * dx - 0.5 * dx
+                    x_up_max = i_rel * dx + 0.5 * dx
+                    y_up_min = j_rel * dy - 0.5 * dy
+                    y_up_max = j_rel * dy + 0.5 * dy
+                    
+                    # Compute overlap between departure region and upstream cell
+                    x_overlap_min = max(x_dep_min, x_up_min)
+                    x_overlap_max = min(x_dep_max, x_up_max)
+                    y_overlap_min = max(y_dep_min, y_up_min)
+                    y_overlap_max = min(y_dep_max, y_up_max)
+                    
+                    if x_overlap_max > x_overlap_min and y_overlap_max > y_overlap_min:
+                        # Overlap area
+                        overlap_area = (x_overlap_max - x_overlap_min) * (y_overlap_max - y_overlap_min)
+                        
+                        # Add weighted contribution
+                        mass_sum += u_in[i_up, j_up] * overlap_area
+                        area_sum += overlap_area
+            
+            # Conservative update
+            if area_sum > 0:
+                u_out[i, j] = mass_sum / area_sum
 
 
 class SplitAdvectionDiffusion2D:
@@ -271,7 +343,7 @@ class SplitAdvectionDiffusion2D:
     def advect_conservative_semilag(self, u_in, dt):
         """
         Conservative semi-Lagrangian advection using area-weighted remapping.
-        Guarantees exact mass conservation.
+        Numba-accelerated version. Guarantees exact mass conservation.
         
         Parameters
         ----------
@@ -292,68 +364,15 @@ class SplitAdvectionDiffusion2D:
         i_end = i_start + self.nx_active
         j_end = j_start + self.ny_active
         
-        # Loop over active cells
-        for i in range(i_start, i_end):
-            for j in range(j_start, j_end):
-                if not self.active_mask[i, j]:
-                    continue
-                
-                # Skip boundary cells (keep BC values)
-                if i == i_start or i == i_end-1 or j == j_start or j == j_end-1:
-                    continue
-                
-                # Cell center velocity (face-averaged)
-                u_vel = 0.5 * (self.u_face[i, j] + self.u_face[i+1, j])
-                v_vel = 0.5 * (self.v_face[i, j] + self.v_face[i, j+1])
-                
-                # Departure point (where this cell's center was at t-dt)
-                x_departure = -u_vel * dt
-                y_departure = -v_vel * dt
-                
-                # Departure region edges (in local cell coordinates: -0.5*dx to +0.5*dx)
-                x_dep_min = x_departure - 0.5 * self.dx
-                x_dep_max = x_departure + 0.5 * self.dx
-                y_dep_min = y_departure - 0.5 * self.dy
-                y_dep_max = y_departure + 0.5 * self.dy
-                
-                # Find range of upstream cells that overlap with departure region
-                i_dep_min = int(np.floor(x_dep_min / self.dx))
-                i_dep_max = int(np.ceil(x_dep_max / self.dx))
-                j_dep_min = int(np.floor(y_dep_min / self.dy))
-                j_dep_max = int(np.ceil(y_dep_max / self.dy))
-                
-                # Accumulate mass-weighted sum from overlapping upstream cells
-                mass_sum = 0.0
-                area_sum = 0.0
-                
-                for i_up in range(max(0, i + i_dep_min), min(self.nx_max, i + i_dep_max + 1)):
-                    for j_up in range(max(0, j + j_dep_min), min(self.ny_max, j + j_dep_max + 1)):
-                        # Upstream cell edges in local coordinates
-                        i_rel = i_up - i
-                        j_rel = j_up - j
-                        x_up_min = i_rel * self.dx - 0.5 * self.dx
-                        x_up_max = i_rel * self.dx + 0.5 * self.dx
-                        y_up_min = j_rel * self.dy - 0.5 * self.dy
-                        y_up_max = j_rel * self.dy + 0.5 * self.dy
-                        
-                        # Compute overlap between departure region and upstream cell
-                        x_overlap_min = max(x_dep_min, x_up_min)
-                        x_overlap_max = min(x_dep_max, x_up_max)
-                        y_overlap_min = max(y_dep_min, y_up_min)
-                        y_overlap_max = min(y_dep_max, y_up_max)
-                        
-                        if x_overlap_max > x_overlap_min and y_overlap_max > y_overlap_min:
-                            # Overlap area
-                            overlap_area = (x_overlap_max - x_overlap_min) * (y_overlap_max - y_overlap_min)
-                            
-                            # Add weighted contribution
-                            mass_sum += u_in[i_up, j_up] * overlap_area
-                            area_sum += overlap_area
-                
-                # Conservative update: mass_sum / area_sum
-                # area_sum should equal dx*dy for exact conservation
-                if area_sum > 0:
-                    u_out[i, j] = mass_sum / area_sum
+        # Call numba-compiled kernel
+        _advect_semilag_kernel(
+            u_in, u_out, 
+            self.u_face, self.v_face, 
+            self.active_mask,
+            i_start, i_end, j_start, j_end,
+            self.nx_max, self.ny_max,
+            self.dx, self.dy, dt
+        )
         
         return u_out
     
