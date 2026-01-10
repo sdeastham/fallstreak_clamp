@@ -235,6 +235,16 @@ while current_time < total_time:
         if not domain_valid:
             raise ValueError('Advection-diffusion solver could not be extended to new domain size')
         domain_extended = True
+    elif right_col_idx is not None and right_col_idx < (adsolver.nx_active - n_buffer * 2):
+        print(f'Contracting grid on the right at time {current_time:.1f} s')
+        x1_new = adsolver.x1 - n_buffer * grid.dx
+        domain_valid = adsolver.extend_to_domain(
+            [adsolver.x0, x1_new],
+            [adsolver.y0, adsolver.y1]
+        )
+        if not domain_valid:
+            raise ValueError('Advection-diffusion solver could not be contracted to new domain size')
+        domain_extended = True
     
     if domain_extended:
         # Regenerate grid
