@@ -179,7 +179,7 @@ class simulator_obj:
                  store_point_timeseries: bool=False, met_type: str='arbitrary', nx_max: int=300,
                  gridded_vars = ['iwc','rhi'],check_rhi=False,segment_length=1000.0,
                  vortex_loss_fraction: float=0.0, early_plume_model: early_plume_obj = None,
-                 force_garbage_collection: bool=False, rf_lookup: bool=True):
+                 force_garbage_collection: bool=False, rf_lookup: bool=True, use_petsc: bool=True):
         if met_type != 'arbitrary':
             raise ValueError('Met type not recognized')
         
@@ -217,6 +217,15 @@ class simulator_obj:
         else:
             raise ValueError(f'Invalid RNG seed {rng_seed} provided.')
         
+        # Use PETSc-based solvers if available?
+        if use_petsc:
+            try:
+                from petsc4py import PETSc
+            except ImportError:
+                warn('PETSc requested but not found - falling back to non-PETSc solver.')
+                use_petsc = False
+        self.use_petsc = use_petsc
+
         # To allow simulator to be stored and loaded,
         # save one-time configuration variables
         self.share_initial_water = share_initial_water
@@ -225,7 +234,7 @@ class simulator_obj:
         self.lognorm_standard_deviation = lognorm_standard_deviation
         
         grid = grid_obj(**grid_opts)
-        met = met_obj(grid,**met_opts,rng=self.met_rng)
+        met = met_obj(grid,**met_opts,rng=self.met_rng,use_petsc=self.use_petsc)
         aerosol_pop = aerosol(**aerosol_opts,rng=self.aerosol_rng)
         
         if not self.init_lognormal:

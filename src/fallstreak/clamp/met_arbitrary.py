@@ -11,7 +11,6 @@ try:
     from petsc4py import PETSc
     PETSC_AVAILABLE = True
 except ImportError:
-    print("Warning: petsc4py not available. Falling back to base met_arbitrary functionality without PETSc.")
     PETSC_AVAILABLE = False
 
 # Ratio of heat constants
@@ -23,7 +22,7 @@ class met_obj:
     def __init__(self,grid: grid_obj,p_flight,p_met,T_met,rhi_met,shear_met=None,wind_met=None,
                  updraft_cm_s=0.0, t_init: datetime=None, horizontal_eddy_diffusivity: float=10.0,
                  latitude: float=60.0, longitude: float=0.0, brunt_vaisala_frequency: float=0.015, apply_gravity_waves: bool=True,
-                 gw_mean_fluctuation: float=0.1, rng=None):
+                 gw_mean_fluctuation: float=0.1, rng=None, use_petsc: bool=False):
         
         if isinstance(rng,int) or rng is None:
             self.rng = np.random.default_rng(rng)
@@ -75,11 +74,13 @@ class met_obj:
         self.last_gw_draw = t_init
         self.gw_forcing_function(t_init)
 
-        if PETSC_AVAILABLE:
+        self.use_petsc = use_petsc and PETSC_AVAILABLE
+
+        if self.use_petsc:
             x0 = self.grid.x_edge[0]
             y0 = self.grid.y_edge[0]
-            x_scale = 5
-            y_scale = 2
+            x_scale = 8  # 60*8=480 cells (more conservative)
+            y_scale = 2  # 170*2=340 cells
             solver_type = 'rk'  # Explicit Runge-Kutta (better for advection with adaptive stepping)
             #solver_type = 'arkimex'  # ARKIMEX (IMEX)
             #solver_type = 'cn'      # Crank-Nicolson
@@ -118,7 +119,6 @@ class met_obj:
             adsolver.set_initial_condition(h2o_vmr_active[None,:] * np.ones((adsolver.nx_active,1)))
         else:
             self.advect_diff_solver = None
-            print("Warning: advect2d.petsc_2d_solver could not be imported. Ensure petsc4py is installed for 2D advection-diffusion capabilities.")
 
     @property
     def latitude(self):

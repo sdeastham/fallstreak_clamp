@@ -4,7 +4,8 @@ from . import common
 try: # Optional imports
     from . import advect2d
 except ImportError:
-    print("Warning: advect2d module could not be imported. Ensure petsc4py is installed for advanced 2D advection-diffusion capabilities.")
+    # Allow this to be silent for now
+    #print("Warning: advect2d module could not be imported. Ensure petsc4py is installed for advanced 2D advection-diffusion capabilities.")
     pass
 from .common.filepath import data_directory
 import importlib

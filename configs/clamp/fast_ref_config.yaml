@@ -10,6 +10,7 @@ simulator:
   store_point_timeseries: false
   force_garbage_collection: false
   check_rhi: false
+  use_petsc: true
 early_plume:
   check_SAC: true
   model: brauer_2021
