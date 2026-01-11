@@ -112,7 +112,7 @@ class met_obj:
             p_at_y = self.pressure_sample(y_mid_full) * 100.0 # Pa
             T_at_y = self.adjusted_temperature_sample(y_mid_full, include_gw_offset=False)
             p_sat_ice_at_y = atm_physics.p_sat_ice(T_at_y) # Pa
-            rhi_at_y = np.interp(y_mid_full, self.y_met, self.rhi_met)
+            rhi_at_y = np.interp(y_mid_full, self.y_met_advected, self.rhi_met_advected)
             p_h2o_Pa = p_sat_ice_at_y * rhi_at_y
             h2o_vmr_full = (p_h2o_Pa / p_at_y) # mol/mol
             adsolver.update_boundary_condition(h2o_vmr_full)
@@ -245,7 +245,7 @@ class met_obj:
             self.T_met = T_met # K
             self.T_met_advected = T_met.copy()
         
-        if first_call or new_rhi:
+        if (first_call and rhi_met is not None) or new_rhi:
             # We always use the RHi at the boundary. This is a little unintuitive; you would
             # expect that we would use specific humidity as the boundary condition, since
             # this is the conserved quantity. However, in reality both temperature (heat) and
@@ -255,6 +255,8 @@ class met_obj:
             # condition since this has the desired effect - ensuring that crystals which settle
             # into new air encounter the right relative humidity.
             self.rhi_met = rhi_met
+            self.__q_met = None # Reset cached specific humidity
+            self.rhi_met_advected = rhi_met.copy()
         
         # Estimate the altitude of each pressure mid-point in the met data
         if update_z:
@@ -319,7 +321,7 @@ class met_obj:
     def h2o_1D_initial(self):
         # Uses the initial data to calculate H2O as a function of altitude, no matter
         # how much the previously-simulated contrail has moved
-        rhi_profile = np.interp(self.grid.y_mid,self.y_met,self.rhi_met)
+        rhi_profile = np.interp(self.grid.y_mid,self.y_met_advected,self.rhi_met_advected)
         p_h2o_Pa = self.p_sat_ice * rhi_profile
         return self.air_molec_density*p_h2o_Pa/(self.p_mid * 100.0)
     
@@ -409,6 +411,12 @@ class met_obj:
     def reset_rhi(self):
         self.__rhi = None
 
+    @property
+    def q_met(self):
+        if self.__q_met is None:
+            self.__q_met = self.rhi_met * (atm_physics.p_sat_ice(self.T_met) / self.p_met)
+        return self.__q_met
+
     def apply_updraft(self,dt):
         # Apply the updraft as a change in temperature and pressure on the existing grid
         old_molec_density = self.air_molec_density_2D.copy()
@@ -422,6 +430,7 @@ class met_obj:
         y_edge = self.pressures_to_altitudes(self.p_edge*100.0)
         y_mid = self.pressures_to_altitudes(self.p_mid*100.0)
         self.grid.update_y(y_edge,y_mid)
+        p_met_before = self.p_met_advected.copy()
         self.p_met_advected += dp_hPa
         self.p_ref += dp_hPa
         # Also move the meteorological data so that it is in lock-step with the 
@@ -429,14 +438,19 @@ class met_obj:
         # but the altitude associated with each pressure level changes. This will
         # require extrapolation of the met data because we are doing something odd - 
         # using the original temperature profile to determine the new vertical
-        # spacing, but then shifting the pressure levels to match the vertical
-        # motion of the air.
+        # spacing, but then shifting the temperature profile to follow the grid. The
+        # basic logic though is that we need to apply the same operation to the 
+        # met data as we do to the grid.
         self.y_met_advected = self.pressures_to_altitudes(self.p_met_advected * 100.0, extrapolate=True)
         # Calculate the effect of adiabatic compression/expansion on temperature
-        self.T_met_advected *= (np.power(1.0 + (dp_hPa/self.p_met),gamma_minus_one_over_gamma))
+        self.T_met_advected *= (np.power(1.0 + (dp_hPa/p_met_before),gamma_minus_one_over_gamma))
+        # Check alignment
+        
         # Now figure out how much temperature change is expected due to that vertical travel
         self.set_temperatures()
         self.set_densities()
+        # We maintain the specific humidity of the met data as the air advects
+        self.rhi_met_advected = self.q_met * (self.p_met_advected / atm_physics.p_sat_ice(self.T_met_advected))
         self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
         self.h2o_1D = self.h2o_1D * (self.air_molec_density / old_molec_density[:,0])
         self.h2o_molec_density_background = np.tile(self.h2o_1D[:,None],(1,self.grid.nx))
@@ -643,6 +657,22 @@ class met_obj:
     def advect_h2o(self,dt,apply_diffusion=True):
         if PETSC_AVAILABLE and self.advect_diff_solver is not None:
             # Use the PETSc-based solver
+            # REQUIREMENT: PETSc solver currently requires uniform vertical spacing
+            if not np.allclose(self.grid.dy_vec, self.grid.dy, rtol=1e-2):
+                dy_min = np.min(self.grid.dy_vec)
+                dy_max = np.max(self.grid.dy_vec)
+                dy_variation = (dy_max - dy_min) / self.grid.dy
+                raise ValueError(
+                    f"PETSc advection solver requires uniform vertical grid spacing.\n"
+                    f"  Current grid has dy ranging from {dy_min:.3f} to {dy_max:.3f} m "
+                    f"({dy_variation*100:.2f}% variation).\n"
+                    f"  This typically occurs after vertical advection with apply_updraft().\n"
+                    f"  Options:\n"
+                    f"    1. Use non-PETSc advection (set use_petsc=False)\n"
+                    f"    2. Avoid vertical advection (set updraft_cm_s=0)\n"
+                    f"    3. Extend the solver to support non-uniform grids (future work)"
+                )
+            
             # Update the boundary condition
             adsolver = self.advect_diff_solver
             # Check if the grid has changed size
@@ -653,14 +683,19 @@ class met_obj:
                 y0 = self.grid.y_edge[0]
                 x1 = self.grid.x_edge[-1]
                 y1 = self.grid.y_edge[-1]
-                domain_valid = adsolver.extend_to_domain([x0,x1],[y0,y1])
+                # Pass exact grid dimensions to ensure consistency
+                domain_valid = adsolver.extend_to_domain(
+                    [x0, x1], [y0, y1],
+                    nx_target=self.grid.nx,
+                    ny_target=self.grid.ny
+                )
                 if not domain_valid:
                     print('WARNING: Advection-diffusion solver encountered issue during domain extension')
                     # Solver will auto-reinitialize if needed, so this shouldn't fail
             # Update the boundary condition
             # Need to interpolate BC to the full y-grid (ny_max points)
             y_full = adsolver.y_centers_full
-            rhi_profile_full = np.interp(y_full, self.y_met, self.rhi_met)
+            rhi_profile_full = np.interp(y_full, self.y_met_advected, self.rhi_met_advected)
             T_full = self.adjusted_temperature_sample(y_full)
             p_sat_ice_full = atm_physics.p_sat_ice(T_full)  # Pa
             p_mid_full = np.interp(y_full, self.grid.y_mid, self.p_mid)  # hPa

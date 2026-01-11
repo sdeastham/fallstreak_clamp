@@ -1027,7 +1027,7 @@ class SplitAdvectionDiffusion2D:
         
         return u_coarse
     
-    def extend_to_domain(self, x_range, y_range):
+    def extend_to_domain(self, x_range, y_range, nx_target=None, ny_target=None):
         """
         Extend or reduce grid to cover specified sl domain.
         Keeps existing grid cells at their physical locations, adds/removes cells at boundaries.
@@ -1038,6 +1038,14 @@ class SplitAdvectionDiffusion2D:
             New domain extent in x-direction
         y_range : tuple (y0, y1) or list [y0, y1]
             New domain extent in y-direction
+        nx_target : int, optional
+            Exact number of cells desired in x-direction. If not provided,
+            will be calculated from x_range and dx. Use this to ensure exact
+            match with external grid.
+        ny_target : int, optional
+            Exact number of cells desired in y-direction. If not provided,
+            will be calculated from y_range and dy. Use this to ensure exact
+            match with external grid.
             
         Returns
         -------
@@ -1049,6 +1057,7 @@ class SplitAdvectionDiffusion2D:
         - Existing cells keep their exact values (no interpolation)
         - New cells at boundaries filled with bc_value
         - Cells are added/removed from domain edges
+        - If nx_target/ny_target provided, consistency with physical extent is checked
         """
         x0_new, x1_new = x_range
         y0_new, y1_new = y_range
@@ -1057,8 +1066,31 @@ class SplitAdvectionDiffusion2D:
             raise ValueError("Invalid domain extent: must have x1 > x0 and y1 > y0")
         
         # Calculate required number of cells (preserve dx, dy)
-        nx_new = int(np.ceil((x1_new - x0_new) / self.dx))
-        ny_new = int(np.ceil((y1_new - y0_new) / self.dy))
+        if nx_target is None:
+            nx_new = int(np.ceil((x1_new - x0_new) / self.dx))
+        else:
+            nx_new = nx_target
+            # Consistency check: verify target is compatible with physical extent
+            nx_from_extent = int(np.ceil((x1_new - x0_new) / self.dx))
+            if abs(nx_new - nx_from_extent) > 1:
+                raise ValueError(
+                    f"nx_target={nx_new} inconsistent with physical extent: "
+                    f"x_range={x_range} with dx={self.dx:.3f} requires {nx_from_extent} cells "
+                    f"(difference > 1 cell tolerance)"
+                )
+        
+        if ny_target is None:
+            ny_new = int(np.ceil((y1_new - y0_new) / self.dy))
+        else:
+            ny_new = ny_target
+            # Consistency check: verify target is compatible with physical extent
+            ny_from_extent = int(np.ceil((y1_new - y0_new) / self.dy))
+            if abs(ny_new - ny_from_extent) > 1:
+                raise ValueError(
+                    f"ny_target={ny_new} inconsistent with physical extent: "
+                    f"y_range={y_range} with dy={self.dy:.3f} requires {ny_from_extent} cells "
+                    f"(difference > 1 cell tolerance)"
+                )
         
         # Calculate new offsets to align grids
         # Old grid: x_old[i] = x0_old + (i - i_offset_old) * dx
@@ -1102,14 +1134,27 @@ class SplitAdvectionDiffusion2D:
             nx_max_new = max(self.nx_max, int(nx_new * growth_factor))
             ny_max_new = max(self.ny_max, int(ny_new * growth_factor))
             
-            # Reinitialize
+            # Reinitialize (this will recalculate offsets and recenter the active domain)
             success = self.reinitialize_with_larger_domain(nx_max_new, ny_max_new)
             if not success:
                 return False
             
-            # After reinitializing, restart the extend process with new max sizes
-            # Recursively call extend_to_domain which will now succeed
-            return self.extend_to_domain(x_range, y_range)
+            # After reinitializing, recalculate offsets based on the NEW state
+            # The active domain size didn't change, so we just need to position it correctly
+            i_offset_new = self.i_offset - int(np.round((self.x0 - x0_new) / self.dx))
+            j_offset_new = self.j_offset - int(np.round((self.y0 - y0_new) / self.dy))
+            
+            # Update to reflect the positions after reinitialization
+            i_start = i_offset_new
+            i_end = i_offset_new + nx_new
+            j_start = j_offset_new
+            j_end = j_offset_new + ny_new
+            
+            # Update tracking of old data location (it's at the NEW offsets from reinit)
+            old_i_start_shifted = self.i_offset
+            old_i_end_shifted = self.i_offset + old_nx
+            old_j_start_shifted = self.j_offset
+            old_j_end_shifted = self.j_offset + old_ny
         
         # If out of bounds (but fits), shift data to recenter in allocated array
         if i_start < 0 or i_end > self.nx_max or j_start < 0 or j_end > self.ny_max:
