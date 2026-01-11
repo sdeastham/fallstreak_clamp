@@ -179,7 +179,8 @@ class simulator_obj:
                  store_point_timeseries: bool=False, met_type: str='arbitrary', nx_max: int=300,
                  gridded_vars = ['iwc','rhi'],check_rhi=False,segment_length=1000.0,
                  vortex_loss_fraction: float=0.0, early_plume_model: early_plume_obj = None,
-                 force_garbage_collection: bool=False, rf_lookup: bool=True, use_petsc: bool=True):
+                 force_garbage_collection: bool=False, rf_lookup: bool=True, use_petsc: bool=True,
+                 advection_method: str='semilag', verbose: bool=False):
         if met_type != 'arbitrary':
             raise ValueError('Met type not recognized')
         
@@ -224,7 +225,11 @@ class simulator_obj:
             except ImportError:
                 warn('PETSc requested but not found - falling back to non-PETSc solver.')
                 use_petsc = False
+                if advection_method != 'semilag':
+                    warn('Advection method reset to semilag for non-PETSc solver.')
+                    advection_method = 'semilag'
         self.use_petsc = use_petsc
+        self.advection_method = advection_method
 
         # To allow simulator to be stored and loaded,
         # save one-time configuration variables
@@ -234,7 +239,8 @@ class simulator_obj:
         self.lognorm_standard_deviation = lognorm_standard_deviation
         
         grid = grid_obj(**grid_opts)
-        met = met_obj(grid,**met_opts,rng=self.met_rng,use_petsc=self.use_petsc)
+        met = met_obj(grid,**met_opts,rng=self.met_rng,
+                      use_petsc=self.use_petsc,advection_method=self.advection_method)
         aerosol_pop = aerosol(**aerosol_opts,rng=self.aerosol_rng)
         
         if not self.init_lognormal:
@@ -311,7 +317,7 @@ class simulator_obj:
         sim_data = {}
         for var in ['rng_seed','share_initial_water','init_lognormal','lognorm_standard_deviation',
                     'dt_default','nx_max','gridded_vars','segment_length','store_point_timeseries',
-                    'force_garbage_collection','check_rhi']:
+                    'force_garbage_collection','check_rhi','use_petsc','advection_method']:
             sim_data[var] = getattr(self,var)
         return sim_data
     

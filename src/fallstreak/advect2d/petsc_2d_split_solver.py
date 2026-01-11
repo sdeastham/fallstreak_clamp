@@ -185,12 +185,16 @@ class SplitAdvectionDiffusion2D:
         Physical coordinates of domain origin (default 0.0, 0.0)
     cfl_advection : float, optional
         CFL number for advection substeps (default 0.9)
+    advection_method : str, optional
+        Advection scheme to use. Options:
+        - 'semilag': Conservative semi-Lagrangian (default, no CFL limit)
+        - 'upwind': First-order upwind (CFL-limited, for comparison)
     """
     
     def __init__(self, nx, ny, nx_max=None, ny_max=None,
                  Lx=10.0, Ly=10.0, Dx=0.1, Dy=0.1,
                  u_face=None, v_face=None, bc_value=0.0, verbose=False,
-                 x0=0.0, y0=0.0, cfl_advection=0.9):
+                 x0=0.0, y0=0.0, cfl_advection=0.9, advection_method='semilag'):
         
         # Grid parameters
         self.nx_active = nx
@@ -207,6 +211,11 @@ class SplitAdvectionDiffusion2D:
         self.Dx = Dx
         self.Dy = Dy
         self.cfl_advection = cfl_advection
+        
+        # Advection method selection
+        if advection_method not in ('semilag', 'upwind'):
+            raise ValueError(f"advection_method must be 'semilag' or 'upwind', got '{advection_method}'")
+        self.advection_method = advection_method
         
         # Performance timing
         self.time_advection = 0.0
@@ -309,7 +318,9 @@ class SplitAdvectionDiffusion2D:
         Reinitialize solver with larger maximum domain, preserving current state.
         
         This completely rebuilds the PETSc structures with new maximum sizes,
-        copying the current solution to the new arrays.
+        copying the current solution to the new arrays. The active domain size
+        (nx_active, ny_active) remains unchanged and is recentered within the
+        new larger allocated array.
         
         Parameters
         ----------
@@ -322,6 +333,13 @@ class SplitAdvectionDiffusion2D:
         -------
         bool
             True if successful
+            
+        Notes
+        -----
+        The active region is centered in the new array:
+        - New i_offset = (nx_max_new - nx_active) // 2
+        - New j_offset = (ny_max_new - ny_active) // 2
+        This allows for future extension in any direction.
         """
         if nx_max_new <= self.nx_max and ny_max_new <= self.ny_max:
             # No need to reinitialize
@@ -351,33 +369,60 @@ class SplitAdvectionDiffusion2D:
         self.nx_max = nx_max_new
         self.ny_max = ny_max_new
         
-        # Expand BC array
+        # Calculate new offsets to center the active domain in the new array
+        # This allows room for extension in any direction
+        self.i_offset = (nx_max_new - self.nx_active) // 2
+        self.j_offset = (ny_max_new - self.ny_active) // 2
+        
+        if self.verbose:
+            print(f"  New offsets: ({self.i_offset}, {self.j_offset})")
+        
+        # Expand BC array, extracting values corresponding to the active region
+        # The BC array is indexed by j (ny direction)
         bc_value_new = np.zeros(ny_max_new)
-        bc_value_new[:old_ny_max] = old_bc_value
-        bc_value_new[old_ny_max:] = old_bc_value[-1]  # Extend with last value
+        # Copy BC values from the old active region
+        j_start_old = old_j_offset
+        j_end_old = old_j_offset + self.ny_active
+        j_start_new = self.j_offset
+        j_end_new = self.j_offset + self.ny_active
+        bc_value_new[j_start_new:j_end_new] = old_bc_value[j_start_old:j_end_old]
+        # Fill cells below and above active region
+        bc_value_new[:j_start_new] = old_bc_value[j_start_old]  # Extend with first value
+        bc_value_new[j_end_new:] = old_bc_value[j_end_old - 1]  # Extend with last value
         self.bc_value = bc_value_new
         
-        # Expand velocity arrays
+        # Expand velocity arrays, placing old data at new offset positions
+        i_start_old = old_i_offset
+        i_end_old = old_i_offset + self.nx_active
+        i_start_new = self.i_offset
+        i_end_new = self.i_offset + self.nx_active
+        
         u_face_new = np.zeros((nx_max_new + 1, ny_max_new))
-        u_face_new[:old_nx_max+1, :old_ny_max] = old_u_face
+        # Note: u_face has nx_max+1 entries in x-direction (face-centered)
+        u_face_new[i_start_new:i_end_new+1, j_start_new:j_end_new] = \
+            old_u_face[i_start_old:i_end_old+1, j_start_old:j_end_old]
         self.u_face = u_face_new
         
         v_face_new = np.zeros((nx_max_new, ny_max_new + 1))
-        v_face_new[:old_nx_max, :old_ny_max+1] = old_v_face
+        # Note: v_face has ny_max+1 entries in y-direction (face-centered)
+        v_face_new[i_start_new:i_end_new, j_start_new:j_end_new+1] = \
+            old_v_face[i_start_old:i_end_old, j_start_old:j_end_old+1]
         self.v_face = v_face_new
         
-        # Expand active mask
+        # Expand active mask, placing old mask at new offset position
         active_mask_new = np.zeros((nx_max_new, ny_max_new), dtype=bool)
-        active_mask_new[:old_nx_max, :old_ny_max] = old_active_mask
+        active_mask_new[i_start_new:i_end_new, j_start_new:j_end_new] = \
+            old_active_mask[i_start_old:i_end_old, j_start_old:j_end_old]
         self.active_mask = active_mask_new
         
         # Reinitialize PETSc structures
         self._setup_petsc()
         
-        # Copy old solution to new array
+        # Copy old solution to new array at new offset position
         u_arr_new = self.da.getVecArray(self.u_diff)
-        u_arr_new[:, :] = self.bc_value[None, :]  # Initialize with BC
-        u_arr_new[:old_nx_max, :old_ny_max] = u_old  # Copy old data
+        u_arr_new[:, :] = self.bc_value[None, :]  # Initialize all cells with BC
+        u_arr_new[i_start_new:i_end_new, j_start_new:j_end_new] = \
+            u_old[i_start_old:i_end_old, j_start_old:j_end_old]
         self.u_diff.assemble()
         
         # Reset initialization flag since we've reinitialized the grid
@@ -560,8 +605,7 @@ class SplitAdvectionDiffusion2D:
     
     def solve_advection(self, dt):
         """
-        Solve advection for full timestep using conservative semi-Lagrangian.
-        No CFL restriction - can use large timesteps while conserving mass.
+        Solve advection for full timestep using selected method.
         
         Parameters
         ----------
@@ -571,20 +615,21 @@ class SplitAdvectionDiffusion2D:
         Returns
         -------
         n_substeps : int
-            Number of substeps used (always 1 for semi-Lagrangian)
+            Number of substeps used (1 for semi-Lagrangian, >1 for upwind)
         """
-        # Get current solution
-        u_arr = self.da.getVecArray(self.u_diff)
-        u_full = u_arr[:, :].copy()
-        
-        # Single-step conservative semi-Lagrangian advection
-        u_full = self.advect_conservative_semilag(u_full, dt)
-        
-        # Write back
-        u_arr[:, :] = u_full
-        self.u_diff.assemble()
-        
-        return 1  # Always single step
+        if self.advection_method == 'semilag':
+            # Conservative semi-Lagrangian: no CFL restriction
+            u_arr = self.da.getVecArray(self.u_diff)
+            u_full = u_arr[:, :].copy()
+            u_full = self.advect_conservative_semilag(u_full, dt)
+            u_arr[:, :] = u_full
+            self.u_diff.assemble()
+            return 1  # Always single step
+        elif self.advection_method == 'upwind':
+            # Upwind with CFL substepping
+            return self._solve_advection_upwind_substep(dt)
+        else:
+            raise ValueError(f"Unknown advection_method: {self.advection_method}")
     
     def advect_upwind(self, u_in, dt):
         """
@@ -641,10 +686,10 @@ class SplitAdvectionDiffusion2D:
         
         return u_out
     
-    def solve_advection_upwind_substep(self, dt):
+    def _solve_advection_upwind_substep(self, dt):
         """
-        Solve advection for full timestep with CFL substepping (old upwind method).
-        Kept for comparison/debugging purposes.
+        Solve advection for full timestep with CFL substepping (upwind method).
+        Private method called by solve_advection when advection_method='upwind'.
         
         Parameters
         ----------

@@ -22,7 +22,7 @@ class met_obj:
     def __init__(self,grid: grid_obj,p_flight,p_met,T_met,rhi_met,shear_met=None,wind_met=None,
                  updraft_cm_s=0.0, t_init: datetime=None, horizontal_eddy_diffusivity: float=10.0,
                  latitude: float=60.0, longitude: float=0.0, brunt_vaisala_frequency: float=0.015, apply_gravity_waves: bool=True,
-                 gw_mean_fluctuation: float=0.1, rng=None, use_petsc: bool=False):
+                 gw_mean_fluctuation: float=0.1, rng=None, use_petsc: bool=False, advection_method: str='semilag'):
         
         if isinstance(rng,int) or rng is None:
             self.rng = np.random.default_rng(rng)
@@ -82,18 +82,10 @@ class met_obj:
             x_scale = 8  # 60*8=480 cells (more conservative)
             y_scale = 2  # 170*2=340 cells
             # Diagnostic
-            print(f"Initializing PETSc-based 2D advection-diffusion solver with eddy diffusivity {self.eddy_diffusivity} m2/s")
-            print(f"Grid size: {self.grid.nx} x {self.grid.ny}, expanded to max size {self.grid.nx * x_scale} x {self.grid.ny * y_scale}")
+            print(f"Initializing 2D advection-diffusion solver with eddy diffusivity {self.eddy_diffusivity} m2/s")
+            print(f"Grid size: {self.grid.nx} x {self.grid.ny}, with max size {self.grid.nx * x_scale} x {self.grid.ny * y_scale}")
             print(f"Grid resolution: {self.grid.dx} m x {self.grid.dy} m")
-            split_solver = True
-            if not split_solver:
-                print('Using coupled advection-diffusion solver')
-                solver_type = 'rk'  # Explicit Runge-Kutta (better for advection with adaptive stepping)
-                PETSc.Options().setValue("ts_type", solver_type)
-                from ..advect2d.petsc_2d_solver import AdaptiveAdvectionDiffusion2D as ADSolver
-            else:
-                print('Using split advection-diffusion solver')
-                from ..advect2d.petsc_2d_split_solver import SplitAdvectionDiffusion2D as ADSolver  # type: ignore
+            from ..advect2d.petsc_2d_split_solver import SplitAdvectionDiffusion2D as ADSolver  # type: ignore
             adsolver = ADSolver(
                 nx=grid.nx,
                 ny=grid.ny,
@@ -107,7 +99,8 @@ class met_obj:
                 v_face=np.zeros((grid.nx * x_scale,grid.ny * y_scale + 1)),
                 bc_value=0.0,
                 x0=x0,
-                y0=y0
+                y0=y0,
+                advection_method=advection_method
             )
 
             self.advect_diff_solver = adsolver
