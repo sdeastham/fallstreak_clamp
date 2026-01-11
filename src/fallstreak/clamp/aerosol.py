@@ -430,6 +430,15 @@ class aerosol:
         self.__area_grid = None
         self.__cell_assignments = None
         self.__idx_1d_unique = None
+        
+        # Invalidate in_contrail cache when clusters move
+        self._in_contrail_cache = None
+        self._in_contrail_grid_hash = None
+        
+        # Invalidate assign_cells cache when clusters move
+        self._assign_cells_cache = None
+        self._assign_cells_grid_id = None
+        self._assign_cells_approach = None
     
     def scale_crystal_count(self,scaling_factor):
         # Scale crystal numbers while preserving mass
@@ -500,11 +509,28 @@ class aerosol:
         # hull of the contrail
         if self.n_clusters < 3:
             return np.full(x.shape,False)
+        
+        # Create a hash of the grid coordinates to detect if we're querying the same grid
+        # Use shape and first/last elements to create a lightweight hash
+        grid_hash = (x.shape, x.flat[0], x.flat[-1], y.flat[0], y.flat[-1])
+        
+        # Check if we can reuse cached result
+        if (self._in_contrail_cache is not None and 
+            self._in_contrail_grid_hash == grid_hash):
+            return self._in_contrail_cache
+        
+        # Compute the result and cache it
         hull = self.hull
         xy_hull = self.points[hull.vertices,:]
         hullpath = matplotlib.path.Path(xy_hull)
         xy = np.c_[x.ravel(),y.ravel()]
-        return np.reshape(hullpath.contains_points(xy),x.shape)
+        result = np.reshape(hullpath.contains_points(xy),x.shape)
+        
+        # Cache for next time
+        self._in_contrail_cache = result
+        self._in_contrail_grid_hash = grid_hash
+        
+        return result
     
     def _count_clusters_per_grid(self, grid):
         """
@@ -736,18 +762,37 @@ class aerosol:
         # 2) The 1D indices of ALL grid cells which are participating
         #    and which is used to index the second axis of the
         #    array output.
+        
+        # Check if we can reuse cached result
+        # Create a hash that captures grid structure (handles in-place modifications)
+        # Use shape and boundary values to create a lightweight but robust hash
+        grid_hash = (grid.nx, grid.ny, grid.x_edge[0], grid.x_edge[-1], 
+                     grid.y_edge[0], grid.y_edge[-1])
+        if (self._assign_cells_cache is not None and 
+            self._assign_cells_grid_id == grid_hash and
+            self._assign_cells_approach == approach):
+            return self._assign_cells_cache
+        
+        # Compute the result
         if approach == 0:
             # Assign all cells in the convex hull
-            return self.assign_within_hull(grid,exclusive=False,**kwargs)
+            result = self.assign_within_hull(grid,exclusive=False,**kwargs)
         elif approach == 1:
-            return self.assign_with_radius(grid,**kwargs)
+            result = self.assign_with_radius(grid,**kwargs)
         elif approach == 2:
             # All space is assigned exclusively
-            return self.assign_within_hull(grid,exclusive=True,**kwargs)
+            result = self.assign_within_hull(grid,exclusive=True,**kwargs)
         elif approach == 3:
-            return self.assign_triangulated(grid,**kwargs)
+            result = self.assign_triangulated(grid,**kwargs)
         else:
             raise ValueError(f'Assignment approach {approach} not recognized.')
+        
+        # Cache the result
+        self._assign_cells_cache = result
+        self._assign_cells_grid_id = grid_hash
+        self._assign_cells_approach = approach
+        
+        return result
     
     def assign_triangulated(self,grid):
         # 1. If there are less than 3 clusters, delete them and declare victory
