@@ -183,16 +183,20 @@ class simulator_obj:
                  advection_method: str='semilag', verbose: bool=False):
         if met_type != 'arbitrary':
             raise ValueError('Met type not recognized')
-        
+
+        # List a stop condition if the simulation is over
+        self.stop_condition = None
+
         if early_plume_model is None:
             early_plume_model = early_plume_obj(model='fixed',minimum_particle_ei=0.0,
                                                 check_SAC=False,verbose=verbose)
-        
+
         # Not actually used (yet), but helpful to have a reference to it
         self.early_plume_model = early_plume_model
 
         # Did not survive vortex sinking
         if vortex_loss_fraction >= 1.0:
+            self.stop_condition = 'vortex_loss_100_percent'
             raise ValueError('Simulator initialized with 100% vortex losses.')
 
         # Multiple RNGs used. The seed is actually a sequence seed
@@ -821,6 +825,7 @@ class simulator_obj:
         if self.aerosol.n_clusters == 0:
             if verbose:
                 print('Contrail has evaporated.')
+            self.stop_condition = 'all_evaporated'
             return
             
         run_end = n_seconds + self.t
@@ -839,6 +844,12 @@ class simulator_obj:
             pbar.update(int(self.t-t_prev))
             # Check for possible end conditions
             if self.aerosol.n_clusters == 0:
+                self.stop_condition = 'all_evaporated'
+                break
+            if np.max(self.met.relative_humidity_ice) > 1.6:
+                if verbose:
+                    print('RHi exceeded 160% (approximate homogeneous freezing threshold). Ending simulation.')
+                self.stop_condition = 'rhi_exceeded_homogeneous_freezing'
                 break
             t_clock = time()
             if (t_clock - t_clock_start) > max_runtime:
