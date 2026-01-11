@@ -100,7 +100,8 @@ class met_obj:
                 bc_value=0.0,
                 x0=x0,
                 y0=y0,
-                advection_method=advection_method
+                advection_method=advection_method,
+                y_edges=self.grid.y_edge.copy()  # Pass non-uniform vertical grid
             )
 
             self.advect_diff_solver = adsolver
@@ -657,23 +658,6 @@ class met_obj:
     def advect_h2o(self,dt,apply_diffusion=True):
         if PETSC_AVAILABLE and self.advect_diff_solver is not None:
             # Use the PETSc-based solver
-            # REQUIREMENT: PETSc solver currently requires uniform vertical spacing
-            if not np.allclose(self.grid.dy_vec, self.grid.dy, rtol=1e-2):
-                dy_min = np.min(self.grid.dy_vec)
-                dy_max = np.max(self.grid.dy_vec)
-                dy_variation = (dy_max - dy_min) / self.grid.dy
-                raise ValueError(
-                    f"PETSc advection solver requires uniform vertical grid spacing.\n"
-                    f"  Current grid has dy ranging from {dy_min:.3f} to {dy_max:.3f} m "
-                    f"({dy_variation*100:.2f}% variation).\n"
-                    f"  This typically occurs after vertical advection with apply_updraft().\n"
-                    f"  Options:\n"
-                    f"    1. Use non-PETSc advection (set use_petsc=False)\n"
-                    f"    2. Avoid vertical advection (set updraft_cm_s=0)\n"
-                    f"    3. Extend the solver to support non-uniform grids (future work)"
-                )
-            
-            # Update the boundary condition
             adsolver = self.advect_diff_solver
             # Check if the grid has changed size
             if adsolver.ny_active != self.grid.ny or adsolver.nx_active != self.grid.nx or \
@@ -684,10 +668,12 @@ class met_obj:
                 x1 = self.grid.x_edge[-1]
                 y1 = self.grid.y_edge[-1]
                 # Pass exact grid dimensions to ensure consistency
+                # Also pass y_edges for non-uniform grid support (after updrafts)
                 domain_valid = adsolver.extend_to_domain(
                     [x0, x1], [y0, y1],
                     nx_target=self.grid.nx,
-                    ny_target=self.grid.ny
+                    ny_target=self.grid.ny,
+                    y_edges=self.grid.y_edge.copy()
                 )
                 if not domain_valid:
                     print('WARNING: Advection-diffusion solver encountered issue during domain extension')

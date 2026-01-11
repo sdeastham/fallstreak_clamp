@@ -189,12 +189,17 @@ class SplitAdvectionDiffusion2D:
         Advection scheme to use. Options:
         - 'semilag': Conservative semi-Lagrangian (default, no CFL limit)
         - 'upwind': First-order upwind (CFL-limited, for comparison)
+    y_edges : ndarray, optional
+        Y-coordinates of cell edges for non-uniform vertical grid.
+        If provided, should have shape (ny_active+1,) and Ly will be ignored.
+        If not provided, uniform spacing dy=Ly/ny is used.
     """
     
     def __init__(self, nx, ny, nx_max=None, ny_max=None,
                  Lx=10.0, Ly=10.0, Dx=0.1, Dy=0.1,
                  u_face=None, v_face=None, bc_value=0.0, verbose=False,
-                 x0=0.0, y0=0.0, cfl_advection=0.9, advection_method='semilag'):
+                 x0=0.0, y0=0.0, cfl_advection=0.9, advection_method='semilag',
+                 y_edges=None):
         
         # Grid parameters
         self.nx_active = nx
@@ -207,7 +212,6 @@ class SplitAdvectionDiffusion2D:
             raise ValueError("Active grid cannot exceed maximum grid")
         
         self.Lx = Lx
-        self.Ly = Ly
         self.Dx = Dx
         self.Dy = Dy
         self.cfl_advection = cfl_advection
@@ -216,6 +220,18 @@ class SplitAdvectionDiffusion2D:
         if advection_method not in ('semilag', 'upwind'):
             raise ValueError(f"advection_method must be 'semilag' or 'upwind', got '{advection_method}'")
         self.advection_method = advection_method
+        
+        # Handle non-uniform vertical grid
+        if y_edges is not None:
+            y_edges = np.asarray(y_edges, dtype=float)
+            if y_edges.shape != (self.ny_active + 1,):
+                raise ValueError(f"y_edges must have shape ({self.ny_active + 1},), got {y_edges.shape}")
+            self.y_edge_positions = y_edges.copy()
+            self.Ly = y_edges[-1] - y_edges[0]
+        else:
+            # Uniform grid
+            self.Ly = Ly
+            self.y_edge_positions = None  # Will be computed in _update_grid_spacing
         
         # Performance timing
         self.time_advection = 0.0
@@ -277,9 +293,18 @@ class SplitAdvectionDiffusion2D:
         self.last_boundary_flux = 0.0
         
     def _update_grid_spacing(self):
-        """Update dx, dy based on active region."""
+        """Update dx, dy, dy_vec based on active region."""
         self.dx = self.Lx / self.nx_active
-        self.dy = self.Ly / self.ny_active
+        
+        if self.y_edge_positions is not None:
+            # Non-uniform grid: compute dy_vec from edges
+            self.dy_vec = np.diff(self.y_edge_positions)
+            self.dy = self.dy_vec[0]  # For backward compatibility
+        else:
+            # Uniform grid: create uniform y_edge_positions and dy_vec
+            self.dy = self.Ly / self.ny_active
+            self.dy_vec = np.full(self.ny_active, self.dy)
+            self.y_edge_positions = self.y0 + np.arange(self.ny_active + 1) * self.dy
         
     def _setup_petsc(self):
         """Initialize PETSc structures for implicit diffusion solver."""
@@ -471,7 +496,29 @@ class SplitAdvectionDiffusion2D:
     @property
     def y_centers_full(self):
         """Y-coordinates of ALL cell centers (including inactive)."""
-        return self.y0 + (np.arange(self.ny_max) - self.j_offset + 0.5) * self.dy
+        # For full domain, we need to extrapolate beyond active region using uniform spacing
+        y_full = np.zeros(self.ny_max)
+        j_start = self.j_offset
+        j_end = self.j_offset + self.ny_active
+        
+        # Active region: use actual centers
+        y_full[j_start:j_end] = self.y_centers
+        
+        # Below active region: extrapolate down with uniform spacing = dy_vec[0]
+        if j_start > 0:
+            dy_bottom = self.dy_vec[0]
+            y_bottom_edge = self.y_edge_positions[0]
+            for j in range(j_start - 1, -1, -1):
+                y_full[j] = y_bottom_edge - (j_start - j - 0.5) * dy_bottom
+        
+        # Above active region: extrapolate up with uniform spacing = dy_vec[-1]
+        if j_end < self.ny_max:
+            dy_top = self.dy_vec[-1]
+            y_top_edge = self.y_edge_positions[-1]
+            for j in range(j_end, self.ny_max):
+                y_full[j] = y_top_edge + (j - j_end + 0.5) * dy_top
+        
+        return y_full
     
     # =========================================================================
     # Solution management
@@ -748,7 +795,6 @@ class SplitAdvectionDiffusion2D:
         udot_arr = self.da.getVecArray(udot)
         
         dx2_inv = 1.0 / (self.dx * self.dx)
-        dy2_inv = 1.0 / (self.dy * self.dy)
         
         i_start = self.i_offset
         j_start = self.j_offset
@@ -771,7 +817,21 @@ class SplitAdvectionDiffusion2D:
                 
                 # Interior: F = udot - Dx*d²u/dx² - Dy*d²u/dy²
                 diff_x = self.Dx * (u_arr[i+1, j] - 2*u_arr[i, j] + u_arr[i-1, j]) * dx2_inv
-                diff_y = self.Dy * (u_arr[i, j+1] - 2*u_arr[i, j] + u_arr[i, j-1]) * dy2_inv
+                
+                # For non-uniform grid, use local dy values
+                j_local = j - self.j_offset  # Index into dy_vec
+                if 0 <= j_local < self.ny_active:
+                    dy_j = self.dy_vec[j_local]
+                    dy_jm1 = self.dy_vec[max(0, j_local - 1)] if j_local > 0 else dy_j
+                    dy_jp1 = self.dy_vec[min(self.ny_active - 1, j_local + 1)] if j_local < self.ny_active - 1 else dy_j
+                    
+                    # Centered difference with non-uniform spacing
+                    dy_avg = 0.5 * (dy_jm1 + dy_jp1)
+                    diff_y = self.Dy * (u_arr[i, j+1] - 2*u_arr[i, j] + u_arr[i, j-1]) / (dy_avg * dy_avg)
+                else:
+                    # Outside active region - use uniform spacing
+                    dy2_inv = 1.0 / (self.dy * self.dy)
+                    diff_y = self.Dy * (u_arr[i, j+1] - 2*u_arr[i, j] + u_arr[i, j-1]) * dy2_inv
                 
                 f_arr[i, j] = udot_arr[i, j] - diff_x - diff_y
         
@@ -780,7 +840,6 @@ class SplitAdvectionDiffusion2D:
     def diffusion_ijacobian(self, ts, t, u, udot, shift, J, P):
         """Jacobian for diffusion with no-flux BCs."""
         dx2_inv = 1.0 / (self.dx * self.dx)
-        dy2_inv = 1.0 / (self.dy * self.dy)
         
         row = PETSc.Mat.Stencil()
         col = PETSc.Mat.Stencil()
@@ -803,6 +862,17 @@ class SplitAdvectionDiffusion2D:
                     continue
                 
                 # Interior: shift - Dx*d²/dx² - Dy*d²/dy²
+                # Get local dy for non-uniform grid
+                j_local = j - self.j_offset
+                if 0 <= j_local < self.ny_active:
+                    dy_j = self.dy_vec[j_local]
+                    dy_jm1 = self.dy_vec[max(0, j_local - 1)] if j_local > 0 else dy_j
+                    dy_jp1 = self.dy_vec[min(self.ny_active - 1, j_local + 1)] if j_local < self.ny_active - 1 else dy_j
+                    dy_avg = 0.5 * (dy_jm1 + dy_jp1)
+                    dy2_inv = 1.0 / (dy_avg * dy_avg)
+                else:
+                    dy2_inv = 1.0 / (self.dy * self.dy)
+                
                 diag = shift + 2*self.Dx*dx2_inv + 2*self.Dy*dy2_inv
                 
                 col.i, col.j = i, j
@@ -1027,7 +1097,8 @@ class SplitAdvectionDiffusion2D:
         
         return u_coarse
     
-    def extend_to_domain(self, x_range, y_range, nx_target=None, ny_target=None):
+    def extend_to_domain(self, x_range, y_range, nx_target=None, ny_target=None, 
+                        x_edges=None, y_edges=None):
         """
         Extend or reduce grid to cover specified sl domain.
         Keeps existing grid cells at their physical locations, adds/removes cells at boundaries.
@@ -1046,6 +1117,12 @@ class SplitAdvectionDiffusion2D:
             Exact number of cells desired in y-direction. If not provided,
             will be calculated from y_range and dy. Use this to ensure exact
             match with external grid.
+        x_edges : ndarray, optional
+            Edge positions for x-direction (length nx_target+1). If provided,
+            enables non-uniform x-spacing. Must be consistent with x_range.
+        y_edges : ndarray, optional
+            Edge positions for y-direction (length ny_target+1). If provided,
+            enables non-uniform y-spacing. Must be consistent with y_range.
             
         Returns
         -------
@@ -1053,7 +1130,8 @@ class SplitAdvectionDiffusion2D:
         
         Notes
         -----
-        - Grid spacing (dx, dy) remains constant
+        - For uniform grids: Grid spacing (dx, dy) remains constant
+        - For non-uniform grids: Spacing defined by x_edges/y_edges arrays
         - Existing cells keep their exact values (no interpolation)
         - New cells at boundaries filled with bc_value
         - Cells are added/removed from domain edges
@@ -1065,32 +1143,66 @@ class SplitAdvectionDiffusion2D:
         if x1_new <= x0_new or y1_new <= y0_new:
             raise ValueError("Invalid domain extent: must have x1 > x0 and y1 > y0")
         
+        # Validate and process edge arrays if provided
+        if y_edges is not None:
+            y_edges = np.asarray(y_edges, dtype=float)
+            if len(y_edges) < 2:
+                raise ValueError("y_edges must have at least 2 elements")
+            if ny_target is None:
+                ny_target = len(y_edges) - 1
+            elif len(y_edges) != ny_target + 1:
+                raise ValueError(f"y_edges length {len(y_edges)} inconsistent with ny_target={ny_target}")
+            # Validate consistency with y_range
+            if not np.isclose(y_edges[0], y0_new, rtol=1e-6):
+                raise ValueError(f"y_edges[0]={y_edges[0]} doesn't match y0_new={y0_new}")
+            if not np.isclose(y_edges[-1], y1_new, rtol=1e-6):
+                raise ValueError(f"y_edges[-1]={y_edges[-1]} doesn't match y1_new={y1_new}")
+        
+        if x_edges is not None:
+            x_edges = np.asarray(x_edges, dtype=float)
+            if len(x_edges) < 2:
+                raise ValueError("x_edges must have at least 2 elements")
+            if nx_target is None:
+                nx_target = len(x_edges) - 1
+            elif len(x_edges) != nx_target + 1:
+                raise ValueError(f"x_edges length {len(x_edges)} inconsistent with nx_target={nx_target}")
+            # Validate consistency with x_range
+            if not np.isclose(x_edges[0], x0_new, rtol=1e-6):
+                raise ValueError(f"x_edges[0]={x_edges[0]} doesn't match x0_new={x0_new}")
+            if not np.isclose(x_edges[-1], x1_new, rtol=1e-6):
+                raise ValueError(f"x_edges[-1]={x_edges[-1]} doesn't match x1_new={x1_new}")
+        
         # Calculate required number of cells (preserve dx, dy)
         if nx_target is None:
             nx_new = int(np.ceil((x1_new - x0_new) / self.dx))
         else:
             nx_new = nx_target
             # Consistency check: verify target is compatible with physical extent
-            nx_from_extent = int(np.ceil((x1_new - x0_new) / self.dx))
-            if abs(nx_new - nx_from_extent) > 1:
-                raise ValueError(
-                    f"nx_target={nx_new} inconsistent with physical extent: "
-                    f"x_range={x_range} with dx={self.dx:.3f} requires {nx_from_extent} cells "
-                    f"(difference > 1 cell tolerance)"
-                )
+            # Skip if x_edges provided (non-uniform case)
+            if x_edges is None:
+                nx_from_extent = int(np.ceil((x1_new - x0_new) / self.dx))
+                if abs(nx_new - nx_from_extent) > 1:
+                    raise ValueError(
+                        f"nx_target={nx_new} inconsistent with physical extent: "
+                        f"x_range={x_range} with dx={self.dx:.3f} requires {nx_from_extent} cells "
+                        f"(difference > 1 cell tolerance)"
+                    )
         
         if ny_target is None:
             ny_new = int(np.ceil((y1_new - y0_new) / self.dy))
         else:
             ny_new = ny_target
             # Consistency check: verify target is compatible with physical extent
-            ny_from_extent = int(np.ceil((y1_new - y0_new) / self.dy))
-            if abs(ny_new - ny_from_extent) > 1:
-                raise ValueError(
-                    f"ny_target={ny_new} inconsistent with physical extent: "
-                    f"y_range={y_range} with dy={self.dy:.3f} requires {ny_from_extent} cells "
-                    f"(difference > 1 cell tolerance)"
-                )
+            # Skip this check if we have non-uniform grid (y_edges provided or y_edge_positions stored)
+            # because dy is not meaningful in that case
+            if y_edges is None and self.y_edge_positions is None:
+                ny_from_extent = int(np.ceil((y1_new - y0_new) / self.dy))
+                if abs(ny_new - ny_from_extent) > 1:
+                    raise ValueError(
+                        f"ny_target={ny_new} inconsistent with physical extent: "
+                        f"y_range={y_range} with dy={self.dy:.3f} requires {ny_from_extent} cells "
+                        f"(difference > 1 cell tolerance)"
+                    )
         
         # Calculate new offsets to align grids
         # Old grid: x_old[i] = x0_old + (i - i_offset_old) * dx
@@ -1213,6 +1325,12 @@ class SplitAdvectionDiffusion2D:
         self.y0, self.y1 = y0_new, y1_new
         self.Lx = x1_new - x0_new
         self.Ly = y1_new - y0_new
+        
+        # Update edge positions if provided (for non-uniform grids)
+        if y_edges is not None:
+            self.y_edge_positions = y_edges.copy()
+        if x_edges is not None:
+            self.x_edge_positions = x_edges.copy()
         
         # Update grid spacing (should be unchanged, but recalculate for safety)
         self._update_grid_spacing()
