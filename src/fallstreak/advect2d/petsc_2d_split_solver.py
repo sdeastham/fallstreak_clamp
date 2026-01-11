@@ -239,8 +239,12 @@ class SplitAdvectionDiffusion2D:
         self.y1 = y0 + Ly
         
         # Grid offset
+        # x-direction: centered (motion is typically horizontal)
         self.i_offset = (self.nx_max - self.nx_active) // 2
-        self.j_offset = (self.ny_max - self.ny_active) // 2
+        # y-direction: positioned high to allow for downward motion
+        # Lower buffer is 10x larger than upper buffer (10:1 ratio)
+        # j_offset = lower_buffer = (ny_max - ny_active) * 10/11
+        self.j_offset = (self.ny_max - self.ny_active) * 10 // 11
         
         # Grid spacing
         self._update_grid_spacing()
@@ -336,10 +340,11 @@ class SplitAdvectionDiffusion2D:
             
         Notes
         -----
-        The active region is centered in the new array:
-        - New i_offset = (nx_max_new - nx_active) // 2
-        - New j_offset = (ny_max_new - ny_active) // 2
-        This allows for future extension in any direction.
+        The active region is positioned to allow for typical downward motion:
+        - x-direction: centered, i_offset = (nx_max_new - nx_active) // 2
+        - y-direction: positioned high with 10:1 lower-to-upper buffer ratio
+          j_offset = (ny_max_new - ny_active) * 10 // 11
+        This provides more room for downward extension than upward.
         """
         if nx_max_new <= self.nx_max and ny_max_new <= self.ny_max:
             # No need to reinitialize
@@ -369,10 +374,11 @@ class SplitAdvectionDiffusion2D:
         self.nx_max = nx_max_new
         self.ny_max = ny_max_new
         
-        # Calculate new offsets to center the active domain in the new array
-        # This allows room for extension in any direction
+        # Calculate new offsets to position the active domain in the new array
+        # x-direction: centered (motion is typically horizontal)
+        # y-direction: positioned high to allow for downward motion (10:1 lower to upper buffer)
         self.i_offset = (nx_max_new - self.nx_active) // 2
-        self.j_offset = (ny_max_new - self.ny_active) // 2
+        self.j_offset = (ny_max_new - self.ny_active) * 10 // 11
         
         if self.verbose:
             print(f"  New offsets: ({self.i_offset}, {self.j_offset})")
