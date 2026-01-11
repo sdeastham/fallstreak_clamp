@@ -313,6 +313,7 @@ class met_obj:
         
         # Convert from cm/s (updraft) to Pa/s
         self.omega = self.updraft_to_omega(self.updraft_cm_s)
+        #print(f'Pressure velocity: {self.omega*36.0:.6f} hPa/hr for updraft of {self.updraft_cm_s:.2f} cm/s')
     
     @property
     def h2o_1D_initial(self):
@@ -417,12 +418,20 @@ class met_obj:
         self.p_edge += dp_hPa
         self.p_mid += dp_hPa
         # How far did we move vertically?
+        # Use the met data to determine where we are now
         y_edge = self.pressures_to_altitudes(self.p_edge*100.0)
         y_mid = self.pressures_to_altitudes(self.p_mid*100.0)
         self.grid.update_y(y_edge,y_mid)
         self.p_met_advected += dp_hPa
         self.p_ref += dp_hPa
-        self.y_met_advected = self.pressures_to_altitudes(self.p_met_advected * 100.0)
+        # Also move the meteorological data so that it is in lock-step with the 
+        # domain. This means that the temperature and RHi profile remains fixed, 
+        # but the altitude associated with each pressure level changes. This will
+        # require extrapolation of the met data because we are doing something odd - 
+        # using the original temperature profile to determine the new vertical
+        # spacing, but then shifting the pressure levels to match the vertical
+        # motion of the air.
+        self.y_met_advected = self.pressures_to_altitudes(self.p_met_advected * 100.0, extrapolate=True)
         # Calculate the effect of adiabatic compression/expansion on temperature
         self.T_met_advected *= (np.power(1.0 + (dp_hPa/self.p_met),gamma_minus_one_over_gamma))
         # Now figure out how much temperature change is expected due to that vertical travel
@@ -484,7 +493,7 @@ class met_obj:
             self.grid.dy_vec * g0)
         self.air_molec_density = (self.air_mass_density / molar_mass_air) * avogadro * 1.0e-6 # molec/cm3
     
-    def pressures_to_altitudes(self,p):
+    def pressures_to_altitudes(self,p, extrapolate: bool=False):
         # Expects pressure to be in Pa. Returns distance in meters from y=0
         y_met = self.y_met
         p_met = self.p_met * 100.0
@@ -499,12 +508,16 @@ class met_obj:
         i_met = 0
         p_base = p_edge_met[0]
         p_ceil = p_edge_met[1]
+
         for i_out in range(y_out.size):
             p_targ = p[sort_order[i_out]]
-            while p_targ < p_ceil:
+            # Find which met data point contains the target pressure
+            # This will extrapolate above and below the met data as needed
+            while p_targ < p_ceil and i_met < (p_met.size - 1):
                 i_met += 1
-                p_base = p_ceil
                 p_ceil = p_edge_met[i_met+1]
+            if (not extrapolate) and (i_met == p_met.size - 1 and p_targ < p_ceil):
+                raise ValueError(f'Target pressure {p_targ:10.3f} Pa outside of met data range of {p_met[-1]:10.3f} to {p_met[0]:10.3f} Pa')
             p_mid = p_met[i_met]
             T_mid = T_met[i_met]
 
@@ -834,10 +847,11 @@ def generate_layer(p_flight: float, T_flight: float, p_layer_base: float, layer_
     '''
     # Make sure the pressure limits capture the flight and the layer base
     p_base = max([p_limits[0] if p_limits is not None else 0.0,p_layer_base * 1.2,p_flight * 1.2])
-    p_ceil = min([p_limits[1] if p_limits is not None else np.inf,p_layer_ceil * 0.8 if p_layer_ceil > 0.0 else np.inf,p_flight * 0.8])
+    p_ceil = min([p_limits[1] if p_limits is not None else np.inf,p_layer_ceil * 0.5 if p_layer_ceil > 0.0 else np.inf,p_flight * 0.5])
 
     t_met = np.arange(0,n_hours*3600.0 + 1.0e-6,dt_met)
     n_times = t_met.size
+    #print(f'Generating layer met data from {p_ceil:.2f} hPa to {p_base:.2f} hPa over {n_times} time steps')
     p_met = np.flip(np.logspace(np.log10(p_ceil),np.log10(p_base),n_met))
     y_met = -1.0 * atm_physics.hydrostatic_delta_z(lapse_rate/1000.0,T_flight,p_flight*100.0,p_met*100.0)
     T_met = np.zeros((n_times,n_met)) # Placeholder
