@@ -309,6 +309,8 @@ class simulator_obj:
         if self.rf_lookup:
             from .radiative_forcing import rf_lookup_obj
             self.rf_method = rf_lookup_obj()
+        
+        self.verbose = verbose
 
         # Keep track of the contrail centroid position. In particular:
         #   centroid_x : x position, meters from the advected [0,0] point
@@ -680,8 +682,8 @@ class simulator_obj:
                 # What is the furthest that a cluster could advect in one time step?
                 #max_displacement = self.met.grid.dx * np.ceil(dt*np.max(np.abs(self.met.wind_sample(self.aerosol.y)))/self.met.grid.dx)
                 dx = self.met.grid.dx
-                left_displacement = max(5.0*dx,-1.0*dx*np.ceil(dt*(-diff_v_max + np.min(self.met.wind_sample_relative(self.aerosol.y)))/self.met.grid.dx))
-                right_displacement = max(5.0*dx,dx*np.ceil(dt*(diff_v_max + np.max(self.met.wind_sample_relative(self.aerosol.y)))/self.met.grid.dx))
+                left_displacement = max(5.0*dx,-1.0*dx*np.ceil(dt*(-diff_v_max + np.min(self.met.y_to_wind_relative(self.aerosol.y)))/self.met.grid.dx))
+                right_displacement = max(5.0*dx,dx*np.ceil(dt*(diff_v_max + np.max(self.met.y_to_wind_relative(self.aerosol.y)))/self.met.grid.dx))
                 if self.directional_buffering:
                     x_buffer = [left_displacement,right_displacement]
                 else:
@@ -706,10 +708,10 @@ class simulator_obj:
             # Updrafts/subsidence
             if np.abs(self.met.omega) > 0:
                 # Get p at aerosol
-                p_before = self.met.pressure_sample(self.aerosol.y) * 100.0 # Pa
+                p_before = self.met.y_to_pressure(self.aerosol.y) * 100.0 # Pa
                 delta_p = self.met.omega * dt
                 self.met.apply_updraft(dt)
-                self.aerosol.y = self.met.pressures_to_altitudes(p_before + delta_p)
+                self.aerosol.y = self.met.p_to_y(p_before + delta_p)
             if self.adaptive_grid:
                 self.adapt_grid()
             # Update the contrail centroid position
@@ -1038,135 +1040,12 @@ class simulator_obj:
             x_mean = np.sum(self.aerosol.x * self.aerosol.crystals_per_cluster)/np.sum(self.aerosol.crystals_per_cluster)
             y_mean = np.sum(self.aerosol.y * self.aerosol.crystals_per_cluster)/np.sum(self.aerosol.crystals_per_cluster)
             self.centroid_x, self.centroid_y = (x_mean,y_mean)
-            self.centroid_p = self.met.pressure_sample(np.asarray([y_mean]))[0]
-            self.met.p_reference = self.centroid_p
+            self.centroid_p = self.met.y_to_pressure(np.asarray([y_mean]))[0]
         else:
             self.centroid_x, self.centroid_y = (np.nan,np.nan)
             self.centroid_p = np.nan
-
-# DEPRECATED (2025-05-20)
-def setup_case_layer(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,nx_max=300,layer_depth=1000,rng_seed=None,
-                     n_crystal_clusters: int=int(1e3),r_init: float=1.0e-9,
-                     time_step: float=300.0, reference_temperature: float=200.0,
-                     layer_rhi: float=1.1, subsat_rhi: float=0.4,
-                     soot_ei: float=2.8e14, lapse_rate: float=-9.8,
-                     share_initial_water: bool=True,
-                     init_lognormal=True,
-                     lognorm_standard_deviation=1.5,
-                     flight_velocity: float=250.0,
-                     fuel_rate: float=3.0, updraft_cm_s: float=0.0,
-                     sanity_check: bool=True,
-                     store_point_timeseries: bool=False,
-                     aerosol_extra_opts={},
-                     wing_span = 63.0, brunt_vaisala = 0.0115,
-                     activation_fraction: float = 1.0, # Fraction of emitted soot which gets activated
-                     **kwargs):
-    raise ValueError('This routine is no longer suppoted. Use configuration reading instead.')
-    x_range = [-1500,1500]
-    y_range = [min(-1.2 * layer_depth,-1*(500+layer_depth)),200]
-    #y_range = [-1500.0,200.0]
-    ei_h2o = 1.25 # kg H2O/kg water
-    # Fuel rate is kg/s
-    fuel_water = ei_h2o * fuel_rate / flight_velocity
-    activated_soot_ei = soot_ei*activation_fraction
-    
-    if sanity_check and (layer_rhi > 2 or subsat_rhi > 1):
-        raise ValueError('Relative humidities must be expressed as fractions, not humidities')
-    
-    # Use Lottermoser and Unterstrasser (2025) to determine the contrail dimensions and 
-    # vortex sinking crystal losses
-    f_survival, contrail_height, contrail_width = contrail_init(wingspan=wing_span, fuel_kg_s=fuel_rate,
-                                                                flight_speed=flight_velocity, temperature=reference_temperature,
-                                                                rh_ice=layer_rhi*100.0, EI_ice_eff=activated_soot_ei,
-                                                                brunt_vaisala=brunt_vaisala)
-    
-    n_crystals = activated_soot_ei * f_survival * fuel_rate / flight_velocity # crystals/m
-    n_clusters = int(n_crystal_clusters) # Number of crystal clusters to track
-
-    if n_crystals <= 0.0:
-        # Contrail did not survive vortex sinking
-        return None
-
-    # Add fuel water and recompute r_init
-    m_init = ((4.0/3.0) * np.pi * 997.0 * r_init * r_init * r_init) + (fuel_water/n_crystals)
-    r_init_modified = np.cbrt(3.0*m_init/(4.0*np.pi*997.0))
-
-    if sanity_check:
-        assert lapse_rate <= 0, f'Positive lapse rate ({lapse_rate} K/km)'
-        assert np.abs(lapse_rate) < 50, f'Lapse rate too large ({lapse_rate} K/km)'
-    grid_opts = dict(x_range=x_range, dx=dx, y_range=y_range, dy=dy)
-    met_opts = dict(p_flight=p_flight,reference_temperature=reference_temperature,lapse_rate=lapse_rate,
-                  layer_depth=layer_depth,layer_rhi=layer_rhi,subsat_rhi=subsat_rhi,
-                  shear=shear, updraft_cm_s=updraft_cm_s)
-    aerosol_opts = dict(n_crystals=n_crystals,plume_width=contrail_width,plume_depth=contrail_height,
-                        n_clusters=n_clusters,r_init=r_init_modified,y_boundary=-np.inf) | aerosol_extra_opts
-    return simulator_obj(grid_opts,met_opts,aerosol_opts,rng_seed=rng_seed,dt_default=time_step,
-                         share_initial_water=share_initial_water,init_lognormal=init_lognormal,
-                         lognorm_standard_deviation=lognorm_standard_deviation,nx_max=nx_max,
-                         store_point_timeseries=store_point_timeseries,**kwargs)
-
-def setup_case_arbitrary(  p_flight=200.0,dx=100,dy=10,nx_max=300,rng_seed=None,
-                           n_crystal_clusters: int=int(1e3),r_init: float=1.0e-9,
-                           time_step: float=300.0, soot_ei: float=2.8e14,
-                           share_initial_water: bool=True,
-                           init_lognormal=True,
-                           lognorm_standard_deviation=1.5,
-                           flight_velocity: float=250.0,
-                           fuel_rate: float=3.0, updraft_cm_s: float=0.0,
-                           sanity_check: bool=True,
-                           store_point_timeseries: bool=False,
-                           p_met: nptyping.ArrayLike = [], # hPa
-                           T_met: nptyping.ArrayLike = [], # K
-                           rhi_met: nptyping.ArrayLike = [], # fraction
-                           shear_met: nptyping.ArrayLike = [],
-                           initial_y_depth=2000,
-                           aerosol_extra_opts={}, 
-                           wing_span = 63.0, brunt_vaisala = 0.0115,
-                           activation_fraction: float = 1.0,
-                           **kwargs):
-    raise ValueError('This routine is no longer suppoted. Use configuration reading instead.')
-    x_range = [-1500,1500]
-    y_range = [-initial_y_depth,200]
-    ei_h2o = 1.25 # kg H2O/kg water
-    fuel_water = ei_h2o * fuel_rate / flight_velocity
-    activated_soot_ei = soot_ei*activation_fraction
-    
-    if sanity_check and np.any(rhi_met > 2.0):
-        raise ValueError('Relative humidities should be expressed as fractions, not percentages')
-    
-    # Use Lottermoser and Unterstrasser (2025) to determine the contrail dimensions and 
-    # vortex sinking crystal losses
-    T_init = np.interp(p_flight,p_met,T_met) # Temperature at emission point
-    rhi_emit = np.interp(p_flight,p_met,rhi_met) # RHi at emission point
-    f_survival, contrail_height, contrail_width = contrail_init(wingspan=wing_span, fuel_kg_s=fuel_rate,
-                                                                flight_speed=flight_velocity, temperature=T_init,
-                                                                rh_ice=rhi_emit*100.0, EI_ice_eff=activated_soot_ei,
-                                                                brunt_vaisala=brunt_vaisala)
-    
-    n_crystals = activated_soot_ei * f_survival * fuel_rate / flight_velocity # crystals/m
-    n_clusters = int(n_crystal_clusters) # Number of crystal clusters to track
-
-    # Add fuel water and recompute r_init
-    m_init = ((4.0/3.0) * np.pi * 997.0 * r_init * r_init * r_init) + (fuel_water/n_crystals)
-    r_init_modified = np.cbrt(3.0*m_init/(4.0*np.pi*997.0))
-
-    grid_opts = dict(x_range=x_range, dx=dx, y_range=y_range, dy=dy)
-    met_opts = dict(p_flight=p_flight,p_met=p_met,T_met=T_met,rhi_met=rhi_met,
-                    shear_met=shear_met,updraft_cm_s=updraft_cm_s)
-    aerosol_opts = dict(n_crystals=n_crystals,plume_width=contrail_width,plume_depth=contrail_height,
-                        n_clusters=n_clusters,r_init=r_init_modified,y_boundary=-np.inf) | aerosol_extra_opts
-    return simulator_obj(grid_opts,met_opts,aerosol_opts,rng_seed=rng_seed,dt_default=time_step,
-                         share_initial_water=share_initial_water,init_lognormal=init_lognormal,
-                         lognorm_standard_deviation=lognorm_standard_deviation,nx_max=nx_max,
-                         store_point_timeseries=store_point_timeseries,met_type='arbitrary',**kwargs)
-
-def setup_case_apcemm(f_apcemm: str, **kwargs):
-    # Generates a simulator based on APCEMM input data
-    # To then run it:
-    # simulator.run_case(n_hours=72,dt_store=300,verbose=True)
-    # Merge the dictionaries, priority given to direct arguments
-    clamp_opts = {**read_apcemm_file(f_apcemm),**kwargs}
-    return setup_case_arbitrary(**clamp_opts)
+        if self.verbose:
+            print(f'Centroid position updated: x={self.centroid_x:.1f} m, y={self.centroid_y:.1f} m, p={self.centroid_p:.1f} hPa')
     
 def read_apcemm_file(f_path,run_dir=None):
     # f_path:  filepath of input.yaml for APCEMM

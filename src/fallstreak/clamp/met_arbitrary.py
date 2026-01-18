@@ -40,6 +40,7 @@ class met_obj:
         # externally.
         self.p_reference = p_flight # hPa
         self.initial_reference_altitude = isa.pressure_to_altitude([p_flight*100.0])[0]
+        self.y_reference = 0.0 # This is always true by definition
         self.eddy_diffusivity = horizontal_eddy_diffusivity # m/s2, for diffusion of water only
         
         self.grid = grid
@@ -114,10 +115,10 @@ class met_obj:
             # Get full y-coordinate data so that we can determine the boundary conditions from the met
             y_mid_full = adsolver.y_centers_full
             # The quantity to be advected is the mixing ratio of water vapour
-            p_at_y = self.pressure_sample(y_mid_full) * 100.0 # Pa
-            T_at_y = self.adjusted_temperature_sample(y_mid_full, include_gw_offset=False)
+            p_at_y = self.y_to_pressure(y_mid_full) * 100.0 # Pa
+            T_at_y = self.y_to_temperature(y_mid_full, include_gw_offset=False)
             p_sat_ice_at_y = atm_physics.p_sat_ice(T_at_y) # Pa
-            rhi_at_y = np.interp(y_mid_full, self.y_met_advected, self.rhi_met_advected)
+            rhi_at_y = np.interp(y_mid_full, self.y_boundary, self.rhi_boundary)
             p_h2o_Pa = p_sat_ice_at_y * rhi_at_y
             h2o_vmr_full = (p_h2o_Pa / p_at_y) # mol/mol
             adsolver.update_boundary_condition(h2o_vmr_full)
@@ -150,7 +151,7 @@ class met_obj:
         config = {'met_type': 'arbitrary'}
         return config
     
-    def adjusted_temperature_sample(self,y,include_gw_offset=False):
+    def y_to_temperature(self,y,include_gw_offset=False):
         # If the entire domain has travelled upwards by (say) 100 m, and we are using
         # the approach where temperature is fixed with altitude relative to the emission
         # point but changed by adiabatic compression, we need to keep track of this offset.
@@ -161,9 +162,9 @@ class met_obj:
         # when calculating state variables like density and viscosity. This is because we haven't included treatment
         # to deal with the relationship between GW-induced temperature changes and pressure.
         if include_gw_offset:
-            return np.interp(y,self.y_met_advected,self.T_met_advected + self.T_offset_gravity_waves)
+            return np.interp(y,self.y_boundary,self.T_boundary + self.T_offset_gravity_waves)
         else:
-            return np.interp(y,self.y_met_advected,self.T_met_advected)
+            return np.interp(y,self.y_boundary,self.T_boundary)
 
     def stochastic_gw_forcing(self, t: datetime):
         # Kärcher and Podglajen (2019) stochastic representation
@@ -238,7 +239,7 @@ class met_obj:
         
         if new_p and first_call:
             self.p_met = p_met # hPa
-            self.p_met_advected = p_met.copy()
+            self.p_boundary = p_met.copy()
         else:
             # Pressure levels on which met is defined must remain the same throughout the simulation
             p_met = self.p_met
@@ -248,7 +249,7 @@ class met_obj:
         # is assumed that temperature is fixed.
         if new_T and first_call:
             self.T_met = T_met # K
-            self.T_met_advected = T_met.copy()
+            self.T_boundary = T_met.copy()
         
         if (first_call and rhi_met is not None) or new_rhi:
             # We always use the RHi at the boundary. This is a little unintuitive; you would
@@ -261,12 +262,12 @@ class met_obj:
             # into new air encounter the right relative humidity.
             self.rhi_met = rhi_met
             self.__q_met = None # Reset cached specific humidity
-            self.rhi_met_advected = rhi_met.copy()
+            self.rhi_boundary = rhi_met.copy()
         
         # Estimate the altitude of each pressure mid-point in the met data
         if update_z:
-            self.estimate_met_data_altitudes()
-            self.y_met_advected = self.y_met.copy()
+            self.estimate_met_data_altitudes(first_run=first_call, update_lapse=first_call)
+            self.y_boundary = self.y_met.copy()
         
         # Set the wind velocities according to the meteorology
         if update_shear or update_z:
@@ -286,7 +287,7 @@ class met_obj:
                 self.wind_edge_met = np.interp(self.y_edge_met,self.y_met,wind_met)
 
             # Make it so that wind velocities are zero at the emission (reference) altitude
-            self.wind_edge_met -= self.wind_sample(0)
+            self.wind_edge_met -= self.y_to_wind(0)
         
         # Calculate properties on the model grid now that the meteorology has been updated
         if update_updraft:
@@ -305,7 +306,7 @@ class met_obj:
             self.set_pressures() # creates self.p_edge in hPa
             self.set_temperatures()
             self.set_densities() # creates air mass and number densities per grid cell in kg/m3 and molec/cm3 respectively
-            self.grid.y_mid = self.pressures_to_altitudes(self.p_mid * 1.0e2)
+            self.grid.y_mid = self.p_to_y(self.p_mid * 1.0e2)
 
             # Get the water vapor saturation pressure in each grid cell
             self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
@@ -326,56 +327,65 @@ class met_obj:
     def h2o_1D_initial(self):
         # Uses the initial data to calculate H2O as a function of altitude, no matter
         # how much the previously-simulated contrail has moved
-        rhi_profile = np.interp(self.grid.y_mid,self.y_met_advected,self.rhi_met_advected)
+        rhi_profile = np.interp(self.grid.y_mid,self.y_boundary,self.rhi_boundary)
         p_h2o_Pa = self.p_sat_ice * rhi_profile
         return self.air_molec_density*p_h2o_Pa/(self.p_mid * 100.0)
     
-    def estimate_met_data_altitudes(self):
-        # WARNING: This should be run once only!
+    def estimate_met_data_altitudes(self, first_run=True, update_lapse=True):
+        # This is strictly calculating the altitude of each met data point relative to the reference altitude.
         p_met = self.p_met * 100.0 # Need Pa
         T_met = self.T_met # K
-        p_emit = self.p_reference * 100.0 # Need Pa
-        altitude_emit = self.initial_reference_altitude # m, from ISA only
-        
-        assert np.all(np.diff(p_met) < 0), 'Pressures must decrease monotonically in met data'
-        # Don't allow the target pressure to be in the extrapolated region above and below..
-        assert (p_emit < p_met[0] and p_emit > p_met[-1]), f'Emission pressure {p_emit:10.3f} Pa not found within met data range of {p_met[0]:10.3f} to {p_met[-1]:10.3f}'
+        p_reference = self.p_reference * 100.0 # Need Pa
+        altitude_emit = isa.pressure_to_altitude([p_reference])[0] # m, from ISA only
         n_met = p_met.size
-        p_edge_met = np.zeros(n_met + 1)
+
+        assert (p_reference < p_met[0] and p_reference > p_met[-1]), f'Reference pressure {p_reference:10.3f} Pa not found within met data range of {p_met[0]:10.3f} to {p_met[-1]:10.3f}'
+
+        # Only update pressures on first run
+        if first_run:
+            assert np.all(np.diff(p_met) < 0), 'Pressures must decrease monotonically in met data'
+            # Don't allow the target pressure to be in the extrapolated region above and below..
+            p_edge_met = np.zeros(n_met + 1)
+            
+            # Set edge pressures as mean values, and extrapolate to +/- dp/2
+            p_edge_met[1:-1] = (p_met[:-1] + p_met[1:])/2.0
+            p_edge_met[0]  = p_edge_met[ 1] - (p_edge_met[ 1]-p_met[0])
+            p_edge_met[-1] = max(0,p_edge_met[-2] + (p_met[-1]-p_edge_met[-2]))
+            self.p_edge_met = p_edge_met / 100.0 # hPa
+        else:
+            p_edge_met = self.p_edge_met * 100.0 # Pa
         
-        # Set edge pressures as mean values, and extrapolate to +/- dp/2
-        p_edge_met[1:-1] = (p_met[:-1] + p_met[1:])/2.0
-        p_edge_met[0]  = p_edge_met[ 1] - (p_edge_met[ 1]-p_met[0])
-        p_edge_met[-1] = max(0,p_edge_met[-2] + (p_met[-1]-p_edge_met[-2]))
-        
-        # Estimate the altitudes (really the delta from the emission altitude) at the edges in the met data
-        # Use the approach taken in APCEMM: https://github.com/sdeastham/APCEMM/blob/main/Code.v05-00/src/Core/Meteorology.cpp
-        const_factor = (R_universal/molar_mass_air)/g0
-        
-        # lapse_met is the lapse rate between mid-points. First is below the first mid-point,
-        # last is above the last mid-point - hence we need N+2
-        lapse_met = np.zeros(n_met+2)
-        for i in range(n_met-1):
-            T0 = T_met[i]
-            T1 = T_met[i+1]
-            dT = T1 - T0
-            if np.abs(dT) > 1.0e-10:
-                temperature_factor = dT/np.log(T1/T0)
-            else:
-                temperature_factor = T0
-            # Difference in altitude between met mid-points
-            dy = np.log(p_met[i]/p_met[i+1]) * const_factor * temperature_factor
-            lapse_met[i+1] = dT/dy
-        
-        # Extrapolate above and below
-        lapse_met[0] = lapse_met[1]
-        lapse_met[-1] = lapse_met[-2]
+        if update_lapse:
+            # Estimate the altitudes (really the delta from the emission altitude) at the edges in the met data
+            # Use the approach taken in APCEMM: https://github.com/sdeastham/APCEMM/blob/main/Code.v05-00/src/Core/Meteorology.cpp
+            const_factor = (R_universal/molar_mass_air)/g0
+            
+            # lapse_met is the lapse rate between mid-points. First is below the first mid-point,
+            # last is above the last mid-point - hence we need N+2
+            lapse_met = np.zeros(n_met+2)
+            for i in range(n_met-1):
+                T0 = T_met[i]
+                T1 = T_met[i+1]
+                dT = T1 - T0
+                if np.abs(dT) > 1.0e-10:
+                    temperature_factor = dT/np.log(T1/T0)
+                else:
+                    temperature_factor = T0
+                # Difference in altitude between met mid-points
+                dy = np.log(p_met[i]/p_met[i+1]) * const_factor * temperature_factor
+                lapse_met[i+1] = dT/dy
+            
+            # Extrapolate above and below
+            lapse_met[0] = lapse_met[1]
+            lapse_met[-1] = lapse_met[-2]
+        else:
+            # This could actually be updated, but generally assume it isn't
+            lapse_met = self.lapse_met
         
         lower_edge = 0.0
         y_offset = 0.0
         y_emit_found = False
         p_ceil = p_edge_met[0]
-        p_top = p_edge_met[-1]
         y_met = np.zeros(n_met)
         y_edge_met = np.zeros(n_met+1)
         y_edge_met[0] = lower_edge
@@ -392,25 +402,23 @@ class met_obj:
             dy_lower = atm_physics.hydrostatic_delta_z(lapse_lower,T_mid,p_mid,p_base)
             dy_upper = -1.0*atm_physics.hydrostatic_delta_z(lapse_upper,T_mid,p_mid,p_ceil)
             y_met[i] = lower_edge + dy_lower
-            if (not y_emit_found) and (p_base >= p_emit) and (p_ceil < p_emit):
-                if p_emit > p_mid:
-                    y_offset = lower_edge + atm_physics.hydrostatic_delta_z(lapse_lower,T_mid,p_mid,p_emit)
+            if (not y_emit_found) and (p_base >= p_reference) and (p_ceil < p_reference):
+                if p_reference > p_mid:
+                    y_offset = lower_edge + atm_physics.hydrostatic_delta_z(lapse_lower,T_mid,p_mid,p_reference)
                 else:
-                    y_offset = lower_edge + dy_lower - atm_physics.hydrostatic_delta_z(lapse_upper,T_mid,p_mid,p_emit)
+                    y_offset = lower_edge + dy_lower - atm_physics.hydrostatic_delta_z(lapse_upper,T_mid,p_mid,p_reference)
                 y_emit_found = True
             lower_edge += (dy_lower + dy_upper)
             y_edge_met[i+1] = lower_edge
-        assert y_emit_found, f'Emission pressure {p_emit:10.3f} Pa not found despite being within met data range of {p_met[0]:10.3f} to {p_met[-1]:10.3f}'
         # Subtract the distance from the lower edge of the met to the emission point
         y_met[:] -= y_offset
         y_edge_met[:] -= y_offset
         
         # Store the results
-        self.y_met = y_met # m from emission altitude
-        self.y_edge_met = y_edge_met # m from emission altitude
+        self.y_met = y_met # m from reference point
+        self.y_edge_met = y_edge_met # m from reference point
         self.altitude_met = y_met + altitude_emit # m from "surface"
         self.altitude_edge_met = y_edge_met + altitude_emit # m from "surface"
-        self.p_edge_met = p_edge_met / 100.0 # hPa
         self.lapse_met = lapse_met # K/m
     
     def reset_rhi(self):
@@ -421,6 +429,10 @@ class met_obj:
         if self.__q_met is None:
             self.__q_met = self.rhi_met * (atm_physics.p_sat_ice(self.T_met) / self.p_met)
         return self.__q_met
+    
+    @property
+    def altitude_mid(self):
+        return self.grid.y_mid + self.initial_reference_altitude + self.y_met_reference
 
     def apply_updraft(self,dt):
         # Apply the updraft as a change in temperature and pressure on the existing grid
@@ -430,57 +442,28 @@ class met_obj:
         dp_hPa = dp * 0.01
         self.p_edge += dp_hPa
         self.p_mid += dp_hPa
-        # How far did we move vertically?
-        # Use the met data to determine where we are now
-        y_edge = self.pressures_to_altitudes(self.p_edge*100.0)
-        y_mid = self.pressures_to_altitudes(self.p_mid*100.0)
-        self.grid.update_y(y_edge,y_mid)
-        p_met_before = self.p_met_advected.copy()
-        self.p_met_advected += dp_hPa
+
+        # Vertical motions do not change the relative spacing of the grid, so
+        # we don't need to modify y_mid or y_edge. However, it does change
+        # where the meteorological data is located relative to the grid.
+        p_met_before = self.p_boundary.copy()
+        self.p_boundary += dp_hPa
         self.p_reference += dp_hPa
-        # Also move the meteorological data so that it is in lock-step with the 
-        # domain. This means that the temperature and RHi profile remains fixed, 
-        # but the altitude associated with each pressure level changes. This will
-        # require extrapolation of the met data because we are doing something odd - 
-        # using the original temperature profile to determine the new vertical
-        # spacing, but then shifting the temperature profile to follow the grid. The
-        # basic logic though is that we need to apply the same operation to the 
-        # met data as we do to the grid.
-        self.y_met_advected = self.pressures_to_altitudes(self.p_met_advected * 100.0, extrapolate=True)
         # Calculate the effect of adiabatic compression/expansion on temperature
-        self.T_met_advected *= (np.power(1.0 + (dp_hPa/p_met_before),gamma_minus_one_over_gamma))
-        # Check alignment
+        self.T_boundary *= (np.power(1.0 + (dp_hPa/p_met_before),gamma_minus_one_over_gamma))
+
+        # Re-determine the altitudes of the met data points
+        self.estimate_met_data_altitudes(first_run=False, update_lapse=False)
+
+        # We don't change y_boundary, because the distance of the boundary conditions
+        # from the reference point remains the same. However the temperature and
+        # RHi at the boundary will change due to adiabatic compression/expansion.
         
         # Now figure out how much temperature change is expected due to that vertical travel
         self.set_temperatures()
         self.set_densities()
         # We maintain the specific humidity of the met data as the air advects
-        self.rhi_met_advected = self.q_met * (self.p_met_advected / atm_physics.p_sat_ice(self.T_met_advected))
-        self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
-        self.h2o_1D = self.h2o_1D * (self.air_molec_density / old_molec_density[:,0])
-        self.h2o_molec_density_background = np.tile(self.h2o_1D[:,None],(1,self.grid.nx))
-        # VMR should be conserved
-        molec_density_ratio = self.air_molec_density_2D/old_molec_density
-        self.h2o_molec_density *= molec_density_ratio
-        # Force recomputation of RHi on next request
-        self.reset_rhi()
-
-    def apply_updraft_fixed_lapse(self,dt):
-        # For now, we assume that when the updraft velocity is
-        # applied the temperature is changed according to the lapse
-        # rate. This is not the only option - we could also
-        # assume the updraft manifests as an adiabatic expansion
-        # of the air.
-        old_molec_density = self.air_molec_density_2D.copy()
-        # Total pressure change in Pa
-        dp = self.omega * dt
-        self.p_edge += dp * 0.01
-        self.p_mid += dp * 0.01
-        y_edge = self.pressures_to_altitudes(self.p_edge*100.0)
-        y_mid = self.pressures_to_altitudes(self.p_mid*100.0)
-        self.grid.update_y(y_edge,y_mid)
-        self.set_temperatures()
-        self.set_densities()
+        self.rhi_boundary = self.q_met * (self.p_boundary / atm_physics.p_sat_ice(self.T_boundary))
         self.p_sat_ice = atm_physics.p_sat_ice(self.T_mean) # Pa
         self.h2o_1D = self.h2o_1D * (self.air_molec_density / old_molec_density[:,0])
         self.h2o_molec_density_background = np.tile(self.h2o_1D[:,None],(1,self.grid.nx))
@@ -495,13 +478,13 @@ class met_obj:
         # T_mean is the mass-weighted mean temperature in each cell
         # In practice these are nearly identical. For now, we treat
         # them as actually identical.
-        self.T_mid = self.adjusted_temperature_sample(self.grid.y_mid,include_gw_offset=False)
+        self.T_mid = self.y_to_temperature(self.grid.y_mid,include_gw_offset=False)
         self.T_mean = self.T_mid
     
     # Initialization functions
     def set_pressures(self):
         # p_edge will be in hPa
-        self.p_edge = self.pressure_sample(self.grid.y_edge)
+        self.p_edge = self.y_to_pressure(self.grid.y_edge)
         self.p_mid = (self.p_edge[1:] + self.p_edge[:-1])/2.0
         
     def set_densities(self):
@@ -512,7 +495,7 @@ class met_obj:
             self.grid.dy_vec * g0)
         self.air_molec_density = (self.air_mass_density / molar_mass_air) * avogadro * 1.0e-6 # molec/cm3
     
-    def pressures_to_altitudes(self,p, extrapolate: bool=False):
+    def p_to_y(self,p, extrapolate: bool=False):
         # Expects pressure to be in Pa. Returns distance in meters from y=0
         y_met = self.y_met
         p_met = self.p_met * 100.0
@@ -555,12 +538,12 @@ class met_obj:
     # Sanity checks
     def check_altitudes(self):
         # Test to verify that the altitudes transform correctly back to pressures
-        return self.pressures_to_altitudes(self.p_edge * 100.0)
+        return self.p_to_y(self.p_edge * 100.0)
     
     # Ways to get properties at given altitudes
-    # pressure_sample == altitudes_to_pressures
+    # y_to_pressure == altitudes_to_pressures
     # Must return hPa
-    def pressure_sample(self,y):
+    def y_to_pressure(self,y):
         y_met = self.y_met
         p_met = self.p_met
         T_met = self.T_met
@@ -596,35 +579,34 @@ class met_obj:
         p_out[other] *= np.power(T_other/(T_other+lapse_other*y_delta[other]),g0*molar_mass_air/(R_universal*lapse_other))
         return p_out
 
-    def temperature_sample(self,y):
+    def y_to_temperature_from_met(self,y):
         # Temperature as a function of altitude
         # We are internally assuming constant lapse rate between mid-points
         # of the met data, so we need to interpolate against altitude
         return np.interp(y,self.y_met,self.T_met)
     
-    def density_sample(self,y,T=None,p=None):
+    def y_to_density(self,y,T=None,p=None):
         if T is None:
-            T = self.adjusted_temperature_sample(y,include_gw_offset=False)
+            T = self.y_to_temperature(y,include_gw_offset=False)
         if p is None:
-            p = self.pressure_sample(y)*100.0 # hPa -> Pa
+            p = self.y_to_pressure(y)*100.0 # hPa -> Pa
         return p*molar_mass_air/(R_universal*T)
     
-    def viscosity_sample(self,y,T=None):
+    def y_to_viscosity(self,y,T=None):
         if T is None:
-            T = self.adjusted_temperature_sample(y,include_gw_offset=False)
+            T = self.y_to_temperature(y,include_gw_offset=False)
         return atm_physics.estimate_dynamic_viscosity(T)
 
-    def wind_sample(self,y):
+    def y_to_wind(self,y):
         return np.interp(y,self.y_edge_met,self.wind_edge_met)
     
     @property
-    def y_reference(self):
-        # Altitude of the reference pressure level
-        return self.pressures_to_altitudes(np.array([self.p_reference * 100.0]))[0]
+    def y_met_reference(self):
+        # Altitude of the reference pressure level in the coordinate system of the meteorological data
+        return self.p_to_y(np.array([self.p_reference * 100.0]))[0]
 
-    def wind_sample_relative(self,y):
-        #print('Y REF', self.y_reference, self.wind_sample(self.y_reference))
-        return self.wind_sample(y) - self.wind_sample(self.y_reference)
+    def y_to_wind_relative(self,y):
+        return self.y_to_wind(y) - self.y_to_wind(self.y_met_reference)
     
     @property
     def air_molec_density_2D(self):
@@ -657,15 +639,15 @@ class met_obj:
         return (rhi - 1.0) * self.h2o_mass / rhi
     
     @property
-    def T_ref(self):
+    def T_reference(self):
         # The temperature at the altitude corresponding to the emissions but advected vertically
-        return self.adjusted_temperature_sample(0,include_gw_offset=False)
+        return self.y_to_temperature(0,include_gw_offset=False)
 
     def updraft_to_omega(self,updraft_cm_s):
         # Convert an updraft (in cm/s) at the reference
         # pressure into a pressure velocity (in Pa/s)
         # dp/dt = dp/dz * dz/dt = -rho * g * dz/dt
-        rho = 100.0 * self.p_reference * molar_mass_air / (R_universal * self.T_ref)
+        rho = 100.0 * self.p_reference * molar_mass_air / (R_universal * self.T_reference)
         return -1.0 * rho * g0 * (0.01 * updraft_cm_s) # Convert to m/s, then Pa/s
 
     def advect_h2o(self,dt,apply_diffusion=True):
@@ -694,8 +676,8 @@ class met_obj:
             # Update the boundary condition
             # Need to interpolate BC to the full y-grid (ny_max points)
             y_full = adsolver.y_centers_full
-            rhi_profile_full = np.interp(y_full, self.y_met_advected, self.rhi_met_advected)
-            T_full = self.adjusted_temperature_sample(y_full)
+            rhi_profile_full = np.interp(y_full, self.y_boundary, self.rhi_boundary)
+            T_full = self.y_to_temperature(y_full)
             p_sat_ice_full = atm_physics.p_sat_ice(T_full)  # Pa
             p_mid_full = np.interp(y_full, self.grid.y_mid, self.p_mid)  # hPa
             air_molec_density_full = np.interp(y_full, self.grid.y_mid, self.air_molec_density)
@@ -708,7 +690,7 @@ class met_obj:
             total_water_before = np.sum(self.h2o_molec_density * self.grid.area) # molec per unit length
             adsolver.update_active_region((self.h2o_molec_density / self.air_molec_density_2D).T)
             # Set the velocity field
-            wind_speed = self.wind_sample_relative(adsolver.y_centers_full)
+            wind_speed = self.y_to_wind_relative(adsolver.y_centers_full)
             adsolver.update_velocity(u_face = wind_speed[None,:] * np.ones((adsolver.nx_max+1,1)))
             # Diagnose CFL number
             u_max = np.max(np.abs(wind_speed))
@@ -765,7 +747,7 @@ class met_obj:
             self.reset_rhi()
             return
         #wind_speed = self.shear * self.grid.y_mid
-        wind_speed = self.wind_sample_relative(self.grid.y_mid)
+        wind_speed = self.y_to_wind_relative(self.grid.y_mid)
         dx = self.grid.dx        
         nx = self.grid.nx
         # How many cells are traversed in a single step?

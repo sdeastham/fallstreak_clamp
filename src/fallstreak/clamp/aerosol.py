@@ -222,12 +222,12 @@ class aerosol:
     
     # Methods
     def calc_fall_speed(self,met):
-        T = met.adjusted_temperature_sample(self.y,include_gw_offset=True)
-        rho = met.density_sample(self.y,T=T,p=None)
-        dyn_visc = met.viscosity_sample(self.y,T)
+        T = met.y_to_temperature(self.y,include_gw_offset=True)
+        rho = met.y_to_density(self.y,T=T,p=None)
+        dyn_visc = met.y_to_viscosity(self.y,T)
         if self.velocity_calculation == self.id_stokes:
             v = atm_physics.stokes_fall_speed(T,dyn_visc,self.radius,rho,self.density)
-        elif self.velocity_calculations == self.id_heymsfield:
+        elif self.velocity_calculation == self.id_heymsfield:
             v = atm_physics.heymsfield_fall_speed(T,dyn_visc,self.mass,self.radius*self.max_radius_factor,rho,self.crystal_aspect_ratio)
         else:
             raise ValueError('Unknown velocity calculation.')
@@ -246,7 +246,7 @@ class aerosol:
     def advect(self,met,dt):
         if self.n_clusters <= 0:
             return
-        v = met.wind_sample_relative(self.y)
+        v = met.y_to_wind_relative(self.y)
         if self.diffuse_ice:
             # See Eq. A2 of Bakels et al. (2024)
             # DOI: https://doi.org/10.5194/gmd-17-7595-2024
@@ -641,7 +641,7 @@ class aerosol:
         x_idx = idx_1d_unique - (grid.nx * y_idx)
         y_cells = grid.y_mid[y_idx]
         p_cells = met.p_mid_2D.ravel()[idx_1d_unique] # hPa
-        T_cells = met.adjusted_temperature_sample(y_cells,include_gw_offset=True) # K
+        T_cells = met.y_to_temperature(y_cells,include_gw_offset=True) # K
         if met.apply_gravity_waves:
             e_sat_cells = 0.01 * atm_physics.p_sat_ice(T_cells)
         else:

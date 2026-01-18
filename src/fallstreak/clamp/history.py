@@ -636,7 +636,7 @@ def calculate_layer_average_properties(aerosol_data: aerosol, met_data: met_obj)
     # Calculate effective radius in micrometers. Want the area-weighted mean
     surface_area = aerosol_data.surface_area  # m^2 associated with each cluster
     reff = 1e6 * np.sum(aerosol_data.radius * surface_area) / np.sum(surface_area)
-    cloud_temperature = np.mean(met_data.adjusted_temperature_sample(aerosol_data.y,include_gw_offset=True))
+    cloud_temperature = np.mean(met_data.y_to_temperature(aerosol_data.y,include_gw_offset=True))
     layer_depth = np.max(aerosol_data.y) - np.min(aerosol_data.y)
     layer_width = xsa / layer_depth
     
