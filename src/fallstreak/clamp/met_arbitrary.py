@@ -34,8 +34,12 @@ class met_obj:
         self.T_tendency_gravity_waves = 0.0 # K/s
 
         # Allocate an altitude to each met data point
-        self.p_ref = p_flight # hPa
-        self.altitude_ref = isa.pressure_to_altitude([p_flight*100.0])[0]
+        # p_reference is the pressure at the reference point for the contrail.
+        # Initially this is just the flight pressure, but synoptic-scale 
+        # vertical motions will cause it to move. It can also be updated
+        # externally.
+        self.p_reference = p_flight # hPa
+        self.initial_reference_altitude = isa.pressure_to_altitude([p_flight*100.0])[0]
         self.eddy_diffusivity = horizontal_eddy_diffusivity # m/s2, for diffusion of water only
         
         self.grid = grid
@@ -330,8 +334,8 @@ class met_obj:
         # WARNING: This should be run once only!
         p_met = self.p_met * 100.0 # Need Pa
         T_met = self.T_met # K
-        p_emit = self.p_ref * 100.0 # Need Pa
-        altitude_emit = self.altitude_ref # m, from ISA only
+        p_emit = self.p_reference * 100.0 # Need Pa
+        altitude_emit = self.initial_reference_altitude # m, from ISA only
         
         assert np.all(np.diff(p_met) < 0), 'Pressures must decrease monotonically in met data'
         # Don't allow the target pressure to be in the extrapolated region above and below..
@@ -433,7 +437,7 @@ class met_obj:
         self.grid.update_y(y_edge,y_mid)
         p_met_before = self.p_met_advected.copy()
         self.p_met_advected += dp_hPa
-        self.p_ref += dp_hPa
+        self.p_reference += dp_hPa
         # Also move the meteorological data so that it is in lock-step with the 
         # domain. This means that the temperature and RHi profile remains fixed, 
         # but the altitude associated with each pressure level changes. This will
@@ -614,6 +618,15 @@ class met_obj:
         return np.interp(y,self.y_edge_met,self.wind_edge_met)
     
     @property
+    def y_reference(self):
+        # Altitude of the reference pressure level
+        return self.pressures_to_altitudes(np.array([self.p_reference * 100.0]))[0]
+
+    def wind_sample_relative(self,y):
+        #print('Y REF', self.y_reference, self.wind_sample(self.y_reference))
+        return self.wind_sample(y) - self.wind_sample(self.y_reference)
+    
+    @property
     def air_molec_density_2D(self):
         return np.tile(self.air_molec_density[:,None],(1,self.grid.nx))
     
@@ -652,7 +665,7 @@ class met_obj:
         # Convert an updraft (in cm/s) at the reference
         # pressure into a pressure velocity (in Pa/s)
         # dp/dt = dp/dz * dz/dt = -rho * g * dz/dt
-        rho = 100.0 * self.p_ref * molar_mass_air / (R_universal * self.T_ref)
+        rho = 100.0 * self.p_reference * molar_mass_air / (R_universal * self.T_ref)
         return -1.0 * rho * g0 * (0.01 * updraft_cm_s) # Convert to m/s, then Pa/s
 
     def advect_h2o(self,dt,apply_diffusion=True):
@@ -695,7 +708,7 @@ class met_obj:
             total_water_before = np.sum(self.h2o_molec_density * self.grid.area) # molec per unit length
             adsolver.update_active_region((self.h2o_molec_density / self.air_molec_density_2D).T)
             # Set the velocity field
-            wind_speed = self.wind_sample(adsolver.y_centers_full)
+            wind_speed = self.wind_sample_relative(adsolver.y_centers_full)
             adsolver.update_velocity(u_face = wind_speed[None,:] * np.ones((adsolver.nx_max+1,1)))
             # Diagnose CFL number
             u_max = np.max(np.abs(wind_speed))
@@ -752,7 +765,7 @@ class met_obj:
             self.reset_rhi()
             return
         #wind_speed = self.shear * self.grid.y_mid
-        wind_speed = self.wind_sample(self.grid.y_mid)
+        wind_speed = self.wind_sample_relative(self.grid.y_mid)
         dx = self.grid.dx        
         nx = self.grid.nx
         # How many cells are traversed in a single step?

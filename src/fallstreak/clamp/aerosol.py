@@ -246,7 +246,7 @@ class aerosol:
     def advect(self,met,dt):
         if self.n_clusters <= 0:
             return
-        v = met.wind_sample(self.y)
+        v = met.wind_sample_relative(self.y)
         if self.diffuse_ice:
             # See Eq. A2 of Bakels et al. (2024)
             # DOI: https://doi.org/10.5194/gmd-17-7595-2024

@@ -1344,14 +1344,24 @@ class SplitAdvectionDiffusion2D:
         # Only fill cells that are outside the old active region in array indices
         u_arr = self.da.getVecArray(self.u_diff)
         
-        # DEBUG: Check current data range
-        old_data_min = np.min(u_arr[old_i_start_shifted:old_i_end_shifted, 
-                                     old_j_start_shifted:old_j_end_shifted])
-        old_data_max = np.max(u_arr[old_i_start_shifted:old_i_end_shifted, 
-                                     old_j_start_shifted:old_j_end_shifted])
-        if self.verbose:
-            print(f"  Old data range before filling new cells: [{old_data_min:.6f}, {old_data_max:.6f}]")
-            print(f"  Old data location: [{old_i_start_shifted}:{old_i_end_shifted}, {old_j_start_shifted}:{old_j_end_shifted}]")
+        # DEBUG: Check current data range (only if old domain is non-empty)
+        # Ensure the slice bounds are valid (non-negative and within array bounds)
+        if (old_i_end_shifted > old_i_start_shifted and old_j_end_shifted > old_j_start_shifted and
+            old_i_start_shifted >= 0 and old_j_start_shifted >= 0 and
+            old_i_end_shifted <= u_arr.shape[0] and old_j_end_shifted <= u_arr.shape[1]):
+            old_data_slice = u_arr[old_i_start_shifted:old_i_end_shifted, 
+                                   old_j_start_shifted:old_j_end_shifted]
+            if old_data_slice.size > 0:  # Extra safety check
+                old_data_min = np.min(old_data_slice)
+                old_data_max = np.max(old_data_slice)
+                if self.verbose:
+                    print(f"  Old data range before filling new cells: [{old_data_min:.6f}, {old_data_max:.6f}]")
+                    print(f"  Old data location: [{old_i_start_shifted}:{old_i_end_shifted}, {old_j_start_shifted}:{old_j_end_shifted}]")
+                    print(f"  New active region: [{i_offset_new}:{i_offset_new+nx_new}, {j_offset_new}:{j_offset_new+ny_new}]")
+        elif self.verbose:
+            print(f"  No old data to preserve (empty or out-of-bounds old domain)")
+            print(f"  Old bounds: [{old_i_start_shifted}:{old_i_end_shifted}, {old_j_start_shifted}:{old_j_end_shifted}]")
+            print(f"  Array shape: {u_arr.shape}")
             print(f"  New active region: [{i_offset_new}:{i_offset_new+nx_new}, {j_offset_new}:{j_offset_new+ny_new}]")
         
         # Set all inactive cells to bc_value (but don't touch old data region)

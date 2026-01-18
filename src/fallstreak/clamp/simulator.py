@@ -309,6 +309,12 @@ class simulator_obj:
         if self.rf_lookup:
             from .radiative_forcing import rf_lookup_obj
             self.rf_method = rf_lookup_obj()
+
+        # Keep track of the contrail centroid position. In particular:
+        #   centroid_x : x position, meters from the advected [0,0] point
+        #   centroid_y : y position, meters from the advected [0,0] point
+        #   centroid_p : pressure of the advected centroid point, hPa
+        #self.update_centroid()
     
     @property
     def name(self):
@@ -674,16 +680,14 @@ class simulator_obj:
                 # What is the furthest that a cluster could advect in one time step?
                 #max_displacement = self.met.grid.dx * np.ceil(dt*np.max(np.abs(self.met.wind_sample(self.aerosol.y)))/self.met.grid.dx)
                 dx = self.met.grid.dx
-                left_displacement = max(5.0*dx,-1.0*dx*np.ceil(dt*(-diff_v_max + np.min(self.met.wind_sample(self.aerosol.y)))/self.met.grid.dx))
-                right_displacement = max(5.0*dx,dx*np.ceil(dt*(diff_v_max + np.max(self.met.wind_sample(self.aerosol.y)))/self.met.grid.dx))
+                left_displacement = max(5.0*dx,-1.0*dx*np.ceil(dt*(-diff_v_max + np.min(self.met.wind_sample_relative(self.aerosol.y)))/self.met.grid.dx))
+                right_displacement = max(5.0*dx,dx*np.ceil(dt*(diff_v_max + np.max(self.met.wind_sample_relative(self.aerosol.y)))/self.met.grid.dx))
                 if self.directional_buffering:
                     x_buffer = [left_displacement,right_displacement]
                 else:
                     # Old-fashioned version
                     x_buffer = max(5000,np.abs(left_displacement),np.abs(right_displacement))
                 # If the wind speed increases monotonically with depth, this can be simplified as follows:
-                #max_displacement = self.met.grid.dx * np.ceil(np.abs(dt*self.met.wind_sample(np.min(self.aerosol.y)))/self.met.grid.dx)
-                #print(f'MAX DISPLACEMENT: {max_displacement/1000.0:.2f} km')
                 self.check_grid(x_buffer=x_buffer,extension_factor=extension_factor)
                 
                 # Force recomputation of triangulation
@@ -708,7 +712,8 @@ class simulator_obj:
                 self.aerosol.y = self.met.pressures_to_altitudes(p_before + delta_p)
             if self.adaptive_grid:
                 self.adapt_grid()
-            #TODO: Turbulent dispersion
+            # Update the contrail centroid position
+            self.update_centroid()
         self.t += dt
 
     def run_case(self,*args,**kwargs):
@@ -1026,6 +1031,18 @@ class simulator_obj:
         # Reset the advection arrays
         self.met.stored_dt = None
         self.met.reset_rhi()
+
+    def update_centroid(self):
+        # Update the contrail centroid position based on the mean cluster positions
+        if self.aerosol.n_clusters > 0:
+            x_mean = np.sum(self.aerosol.x * self.aerosol.crystals_per_cluster)/np.sum(self.aerosol.crystals_per_cluster)
+            y_mean = np.sum(self.aerosol.y * self.aerosol.crystals_per_cluster)/np.sum(self.aerosol.crystals_per_cluster)
+            self.centroid_x, self.centroid_y = (x_mean,y_mean)
+            self.centroid_p = self.met.pressure_sample(np.asarray([y_mean]))[0]
+            self.met.p_reference = self.centroid_p
+        else:
+            self.centroid_x, self.centroid_y = (np.nan,np.nan)
+            self.centroid_p = np.nan
 
 # DEPRECATED (2025-05-20)
 def setup_case_layer(p_flight=200.0,shear=2.0e-3,dx=100,dy=10,nx_max=300,layer_depth=1000,rng_seed=None,
