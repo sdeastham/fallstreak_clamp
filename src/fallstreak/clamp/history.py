@@ -83,9 +83,9 @@ class history_data_obj:
         np.savez(f,allow_pickle=False,**save_dict)
     
     @classmethod
-    def load(cls, f):
+    def load(cls, f, mmap_mode='c'):
         # Recover a full history object from stored data
-        data_full = np.load(f,allow_pickle=False)
+        data_full = np.load(f,allow_pickle=False,mmap_mode=mmap_mode)
         var_list = data_full.keys()
         vars_0d = [x[:-4] for x in var_list if x.endswith('__0D')]
         vars_p = [x[:-3] for x in var_list if x.endswith('__P')]
@@ -173,7 +173,8 @@ class history_data_obj:
             else:
                 var_short = var
                 mult = 1.0
-            data = getattr(self,var_short) * mult
+            data = getattr(self,var_short,np.zeros_like(self.t) + np.nan) * mult
+            data_missing = np.all(np.isnan(data))
 
             if width_mult:
                 if var == 'rf_net':
@@ -204,6 +205,8 @@ class history_data_obj:
                 ylabel = var
             if 'RF' in ylabel and (not width_mult):
                 ylabel += '$^2$'
+            if data_missing:
+                ax.text(0.5, 0.5, 'Data not stored', ha='center', va='center', transform=ax.transAxes)
             ax.set_ylabel(ylabel)
         return f, ax_arr
     
