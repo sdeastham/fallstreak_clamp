@@ -1,5 +1,5 @@
 import numpy as np
-from .phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro, boltzmann_constant
+from .phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro, boltzmann_constant, cp_air
 
 def estimate_dynamic_viscosity(T: float) -> float:
     # Follows Sutherland (1863), yielding dynamic viscosity in kg/(m.s) for T in K
@@ -19,6 +19,19 @@ def mean_free_path(T: float, p: float) -> float:
 
 def thermal_speed(T: float, m: float) -> float:
     return np.sqrt(8.0 * boltzmann_constant * T / (np.pi * m))
+
+def calc_brunt_vaisala(T: float, lapse_rate: float, allow_negative: bool=False) -> float:
+    # Calculate the Brunt-Vaisala frequency given the temperature, pressure and lapse rate at the emission point
+    # T in K, lapse_rate in K/m (negative means decreasing with increasing altitude)
+    # Returns N in 1/s
+    # N^2 = (g/T) * (dT/dz + g/cp) << NB: g/cp = dry adiabatic lapse rate, so if the actual lapse rate is more negative than this the atmosphere is unstable and N^2 will be negative
+    # cp = R_universal / molar_mass_air * gamma
+    #gamma = 1.4 # Ratio of specific heats for air
+    #cp = (R_universal / molar_mass_air) * (gamma / (gamma - 1.0))
+    N_squared = (g0 / T) * (lapse_rate + g0 / cp_air)
+    # print(f'Calculating Brunt-Vaisala frequency: T={T:.2f} K, lapse_rate={lapse_rate:.4f} K/m, N^2={N_squared:.6e} 1/s^2, DALR={-g0/cp:.4f} K/m, g0={g0:.2f} m/s^2, cp={cp:.2f} J/(kg.K)')
+    assert allow_negative or N_squared >= 0.0, f'Unstable atmosphere: calculated Brunt-Vaisala frequency squared is negative (N2 = {N_squared}; lapse = {lapse_rate} vs { -g0 / cp }).'
+    return np.sqrt(N_squared) if N_squared >= 0.0 else np.emath.sqrt(N_squared) # Use a complex sqrt to allow for negative values if allow_negative is True
 
 # Saturation pressure formulations
 c0s = -6024.5282

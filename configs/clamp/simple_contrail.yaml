@@ -1,6 +1,6 @@
 met:
   met_type: layer
-  brunt_vaisala: 0.0115
+  brunt_vaisala: null
   arguments:
     layer_depth: 1000.0
     layer_rhi: 1.10

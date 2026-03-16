@@ -542,7 +542,7 @@ class simulator_obj:
         ei_h2o          = flight_opts['ei_h2o']
         efficiency      = flight_opts['efficiency']
 
-        brunt_vaisala = simulator_config['met']['brunt_vaisala'] if 'brunt_vaisala' in simulator_config['met'] else 0.0115
+        brunt_vaisala = simulator_config['met']['brunt_vaisala'] if 'brunt_vaisala' in simulator_config['met'] else None
 
         # Fuel rate is kg/s
         fuel_water = ei_h2o * fuel_rate / flight_velocity
@@ -552,12 +552,26 @@ class simulator_obj:
         if convert_from_layer:
             local_rhi = met_opts['layer_rhi']
             local_temperature = met_opts['reference_temperature']
+            lapse_rate = simulator_config['met']['arguments']['lapse_rate']
         else:
             # This loads all the data into the config object
             simulator_obj.read_arbitrary_met(simulator_config['met'])
             # Flip fields so that pressure is INCREASING - otherwise interpolation fails
-            local_rhi = np.interp(p_flight,np.flip(met_opts['p_met']),np.flip(met_opts['rhi_met'])) # RHi at emission point
-            local_temperature = np.interp(p_flight,np.flip(met_opts['p_met']),np.flip(met_opts['T_met'])) # Temperature at emission point
+            p_column = np.flip(met_opts['p_met']) # hPa
+            T_column = np.flip(met_opts['T_met']) # K
+            local_rhi = np.interp(p_flight,p_column,np.flip(met_opts['rhi_met'])) # RHi at emission point
+            local_temperature = np.interp(p_flight,p_column,T_column) # Temperature at emission point
+            # Use hydrostatic assumption to estimate the lapse rate at the emission point, which is needed for the Brunt-Vaisala frequency calculation.
+            dT_dp = np.interp(p_flight,p_column,np.gradient(T_column,p_column)) # K per hPa - should be positive in general
+            dp_dz = -1.0 * p_flight * molar_mass_air * g0 / (R_universal * local_temperature) # hPa per meter
+            lapse_rate = dT_dp * dp_dz
+
+        if brunt_vaisala is None:
+            # Calculate the Brunt-Vaisala frequency at the emission point, and compare to the user-supplied one
+            # Temperature in K, lapse rate in K/m, Brunt-Vaisala in 1/s
+            brunt_vaisala = atm_physics.calc_brunt_vaisala(local_temperature, lapse_rate * 1.0e-3)
+            if verbose:
+                print(f'Brunt-Väisälä frequency at emission point: {brunt_vaisala:.4f} 1/s (based on T = {local_temperature:.2f} K and lapse rate = {lapse_rate:.2f} K/km)')
         
         if convert_from_layer:
             layer_met = simulator_config['met']['arguments']

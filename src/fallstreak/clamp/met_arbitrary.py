@@ -41,7 +41,7 @@ class met_obj:
         self.p_reference = p_flight # hPa
         self.initial_reference_altitude = isa.pressure_to_altitude([p_flight*100.0])[0]
         self.y_reference = 0.0 # This is always true by definition
-        self.eddy_diffusivity = horizontal_eddy_diffusivity # m/s2, for diffusion of water only
+        self.eddy_diffusivity = horizontal_eddy_diffusivity # m/s2, for diffusion of water and ice
         
         self.grid = grid
         
