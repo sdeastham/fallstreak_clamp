@@ -64,7 +64,12 @@ class met_obj:
         if apply_gravity_waves:
             # Initialize underlying representation
             self.gw_temperature_tendency = 0.0
-            self.gw_autocorrelation_time = 1.0 / brunt_vaisala_frequency
+            # Per Kärcher and Podglajen (2019), the autocorrelation time of gravity wave-induced temperature fluctuations
+            # is on the order of 0.5 / N, where N is the Brunt-Vaisala frequency. This is consistent with the idea that the
+            # temperature fluctuations are driven by vertical motions, which have a characteristic timescale of 1/N. However
+            # Kärcher and Corcos (2025) (in the corrected version of the paper) note that the autocorrelation time should
+            # be half the buoyancy period, not 1/N.
+            self.gw_autocorrelation_time = 0.5 / brunt_vaisala_frequency
             # Earth's rotational speed is 7.29e-5 rad/s
             self.gw_mean_fluctuation = gw_mean_fluctuation
             self.gw_forcing_function = self.stochastic_gw_forcing
