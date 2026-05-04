@@ -698,9 +698,8 @@ class aerosol:
         if self.ode_max_step is not None:
             solver_args['max_step'] = self.ode_max_step
         
-        #starting_step_min=10.0
+        # Set to a non-infinite value to force the ODE solver to take the first step at the size of the timestep or smaller.
         starting_step_min=np.inf
-        #starting_step_min=0.1
 
         solution = sci_int.solve_ivp(rhs,[0,dt],y,method=self.ode_solver,first_step=min(starting_step_min,dt),**solver_args)
         y_updated = solution['y'][:,-1]

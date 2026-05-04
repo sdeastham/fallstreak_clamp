@@ -20,6 +20,11 @@ class rf_lookup_obj:
         self.lut_sw_interpolants = {}
         self.lut_lw_interpolants = {}
         for shape in shapes:
+            # NB: With certain versions of NetCDF-C, if there are spaces in the file path then
+            # a slew of getfattr errors are thrown. This has no effect on the file opening but
+            # is very annoying (see https://github.com/Unidata/netCDF-C/issues/3195). As of
+            # 2026-05-04, updating to the most recent version of netCDF4 seems to resolve the
+            # issue.
             self.lut_data[shape] = xr.open_dataset(os.path.join(rf_file_dir,f'yang2013_{shape}.nc'))
             padded_shape = list(self.lut_data[shape].RE_sol.shape)
             padded_shape[0] += 1  # Pad the solar zenith angle dimension to avoid extrapolation issues
