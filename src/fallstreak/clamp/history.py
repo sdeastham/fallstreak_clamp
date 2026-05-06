@@ -54,6 +54,9 @@ class history_data_obj:
         self.store_radius = 'r_grid' in self.vars_2d
         self.store_area = 'area_grid' in self.vars_2d
         self.store_vfall = 'vfall' in self.vars_p
+
+        # How many cluster IDs have been used?
+        self.n_points_used = 0
     
     @property
     def name(self):
@@ -70,8 +73,13 @@ class history_data_obj:
         # Serialize the object with just enough data to recover it
         save_dict = dict()
         for label, vec in zip(['0D','P'],[self.vars_0d,self.vars_p]):
+            is_point_data = label == 'P'
             for var in vec:
-                save_dict[var + '__' + label] = getattr(self,var)
+                data = getattr(self,var)
+                # Avoid saving a whole bunch of NaN values
+                if is_point_data:
+                    data = data[...,:self.n_points_used]
+                save_dict[var + '__' + label] = data
         n_valid = np.sum(np.logical_not(np.isnan(self.t)))
         # Ragged data needs to be specially handled. Save each sample
         # as a separate variable
@@ -351,11 +359,16 @@ class history_data_obj:
         # Append data to the array
         i = self.i_store
         self.t[i] = t
+        if aerosol_pop.cluster_ids.size > 0:
+            max_id = int(np.nanmax(aerosol_pop.cluster_ids) + 1)
+        else:
+            max_id = 0
+        self.n_points_used = max(self.n_points_used,max_id)
         try:
             self.crystals_per_cluster[i,aerosol_pop.cluster_ids] = aerosol_pop.crystals_per_cluster
-        except e:
+        except Exception as e:
             # Provide some additional information for a common use case
-            if np.max(aerosol_pop.cluster_ids) > self.crystals_per_cluster.shape[-1]:
+            if max_id > self.crystals_per_cluster.shape[-1]:
                 print('Ran out of space to store individual cluster histories. Either increase n_clusters_max in the aerosol class or disable per-point timeseries storage.')
             raise
         x = aerosol_pop.x
