@@ -103,7 +103,8 @@ def arctangent_function(x, A, C, D):
     arctangens = A/np.pi * np.arctan(x + C) + D
     return np.maximum(0, arctangens)
 
-def contrail_param(iversion,T,rhi,EI_iceno,Nbv,b,e_water,Gamma,EI_H2O):
+def contrail_param(iversion,T,rhi,EI_iceno,Nbv,b,e_water,Gamma,EI_H2O,
+                   return_fNs=True,clip_N=True):
     # inputs: iversion (1: 2016 param, 2: 2025 param, 3: 2025 param with fit formulae for zatm and zemit), 
     # T: ambient temperature (in K), 
     # rhi: ambient relative humidity over ice (in %),
@@ -148,6 +149,10 @@ def contrail_param(iversion,T,rhi,EI_iceno,Nbv,b,e_water,Gamma,EI_H2O):
         zemit_comp = zemit_fit(rho_emit,T)
 
     N_form = e_water_kgm/EI_H2O*EI_iceno
+    if clip_N and (N_form > 3.38e14):
+        scale_factor = 3.38e14 / N_form
+        N_form = 3.38e14
+        EI_iceno = EI_iceno * scale_factor
 
     if iversion==1:
         # 2016 version
@@ -155,6 +160,7 @@ def contrail_param(iversion,T,rhi,EI_iceno,Nbv,b,e_water,Gamma,EI_H2O):
         zdelta_depth = zdelta_2016(zdesc_comp,zatm_comp,zemit_comp,EI_iceno,alpha_desc,alpha_atm,alpha_emit,gamma_fit=0)
     else:
         # 2025 version
+        # Expects N_form in crystals per meter
         zdelta_comp = zdelta_2025(zdesc_comp,zatm_comp,zemit_comp,N_form,a_eff,alpha_desc,alpha_atm,alpha_emit,gamma)
         zdelta_depth = zdelta_2025(zdesc_comp,zatm_comp,zemit_comp,N_form,a_eff,alpha_desc,alpha_atm,alpha_emit,gamma_fit=0)
         
@@ -170,7 +176,8 @@ def contrail_param(iversion,T,rhi,EI_iceno,Nbv,b,e_water,Gamma,EI_H2O):
     else:
         H = zdesc_comp * (eta2 * fNs_H + (eta1 - eta2) * x_s)
     
-    return fNs, H, zdelta_comp, zdesc_comp, zatm_comp, zemit_comp
+    # LU2025 suggests using fNs, not fNs_H, for the survival fraction.
+    return fNs if return_fNs else fNs_H, H, zdelta_comp, zdesc_comp, zatm_comp, zemit_comp
 
 def zatm_fit(s_i,T):
     # inputs: 
