@@ -7,7 +7,7 @@ from .grid import grid_obj
 class history_data_obj:
     # Object to store data
     def __init__(self,n_clusters_max = None, gridded_vars = ['iwc','rhi','ndens','r'], store_point_timeseries: bool = False, n_t: int=1000, rf_method=None,
-                 store_rf_state: bool = True):
+                 store_rf_state: bool = True, store_vfall: bool = True):
         # Store the dimensions of arrays which might be extended over time
         self.i_store = 0
         self.n_max = n_t
@@ -35,6 +35,8 @@ class history_data_obj:
         if self.store_point_timeseries:
             self.vars_p += ['x','y','radius','rhi']
             self.vars_p += ['crystals_per_cluster']
+            if store_vfall:
+                self.vars_p += ['vfall']
         
         self.initialize_storage()
 
@@ -51,6 +53,7 @@ class history_data_obj:
         self.store_ndens = 'ndens_grid' in self.vars_2d
         self.store_radius = 'r_grid' in self.vars_2d
         self.store_area = 'area_grid' in self.vars_2d
+        self.store_vfall = 'vfall' in self.vars_p
     
     @property
     def name(self):
@@ -363,6 +366,8 @@ class history_data_obj:
         x_idx = aerosol_pop.x_idx(grid)
         y_idx = aerosol_pop.y_idx(grid)
         self.rhi[i,aerosol_pop.cluster_ids] = met.relative_humidity_ice[(y_idx,x_idx)]
+        if self.store_vfall:
+            self.vfall[i,aerosol_pop.cluster_ids] = aerosol_pop.calc_fall_speed(met)
     
     def extend(self,var,n_new):
         # Use this to extend either a 1D or a point-sized variable

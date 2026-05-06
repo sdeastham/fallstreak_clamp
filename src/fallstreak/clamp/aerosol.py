@@ -680,13 +680,12 @@ class aerosol:
         if self.kelvin_effect:
             growth_sys = growth_system(n_cells,self.n_clusters,alpha_factor,beta_factor,zeta_factor,
                                        a_k,radius_factor,cell_assignments,sublimation_factor)
-            rhs = growth_sys.rhs
         else:
             # Use optimized class-based approach for non-Kelvin case too
             growth_sys = growth_system_no_kelvin(n_cells, self.n_clusters, alpha_factor, beta_factor,
                                                   zeta_factor, B_factor, beta_zeta, cell_assignments,
                                                   sublimation_factor)
-            rhs = growth_sys.rhs
+        rhs = growth_sys.rhs
             
         solver_args = {}
         
@@ -716,7 +715,7 @@ class aerosol:
                 sharing = cell_assignments[[i_cluster],:] * area_1d / cluster_area[i_cluster] # Fraction of cluster in each cell
             else:
                 sharing = cell_assignments[i_cluster,:] * area_1d / cluster_area[i_cluster] # Fraction of cluster in each cell
-            new_cell_mass -= new_cluster_mass[i_cluster] * sharing
+            new_cell_mass += new_cluster_mass[i_cluster] * sharing
         new_cluster_mass[is_negative] = 0.0
 
         # Ensure that we didn't cause a negative humidity. If this does happen, take

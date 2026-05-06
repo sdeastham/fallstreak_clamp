@@ -637,6 +637,7 @@ class simulator_obj:
             print(f' -> Flight velocity of {flight_velocity:.1f} m/s')
             print(f' --> Fuel rate of {1e3*fuel_rate/flight_velocity:.1f} kg/km')
             print(f' ---> {n_crystals:.4e} crystals per meter')
+            print(f' ---> {n_crystals*f_survival:.4e} crystals per meter post-vortex sinking')
             print(f' ---> Contrail initial dimensions: {contrail_height:.1f} m x {contrail_width:.1f} m')
             print(f' ---> Contrail initial area: {contrail_height*contrail_width:.1f} m2')
         
