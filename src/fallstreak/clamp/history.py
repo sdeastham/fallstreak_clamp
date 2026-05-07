@@ -146,6 +146,84 @@ class history_data_obj:
         loaded_history.rf_method = None
         return loaded_history
     
+    def get_variable(self,var,return_name=False,integrated=False):
+        """Return a stored variable and a human-readable y-axis label.
+
+        Parameters
+        ----------
+        var : str
+            Name of the variable to retrieve. A suffix of ``" x width"`` may
+            be appended to request multiplication by the stored contrail width.
+
+        return_name : bool, optional
+            If True, also return a human-readable name for the variable (without units).    
+        
+        integrated : bool, optional
+            If True, return the integrated value of the variable over time.
+
+        Returns
+        -------
+        tuple
+            ``(data, ylabel)`` where ``data`` is a copy of the stored array
+            (optionally multiplied by width) and ``ylabel`` is a formatted
+            plotting label. If the variable is not available, returns
+            ``(None, None)``.
+        """
+        
+        width_mult = ' x width' in var
+        if width_mult:
+            var_short = var.replace(' x width','')
+            mult = self.width
+        else:
+            var_short = var
+            mult = 1.0
+        
+        if integrated:
+            if var_short == 'rf_net':
+                data_raw = self.ef
+            else:
+                data_raw = getattr(self,var_short,None)
+                if data_raw is not None:
+                    data_raw = np.nansum(data_raw[:self.i_store] * np.diff(np.concatenate(([0], self.t[:self.i_store]))), axis=0)
+        
+        data_raw = getattr(self,var_short,None)
+        if data_raw is None:
+            if return_name:
+                return None, None
+            return None
+        
+        # Use a copy to avoid accidentally modifying the stored data
+        data = data_raw.copy() * mult
+        
+        if var_short == 'ef':
+            ylabel = 'Cumulative energy\nforcing, J/m'
+        elif var_short == 'area':
+            ylabel = 'Ice sfc. area, m$^2$'
+        elif var_short == 'mass':
+            ylabel = 'Mass, kg/m'
+        elif var_short == 'n_total':
+            ylabel = 'Number, #/m'
+        elif var_short == 'segment_length':
+            ylabel = 'Segment length, m'
+        elif var_short == 'rf_net':
+            ylabel = 'Net RF, W/m'
+        elif var_short == 'rf_sw':
+            ylabel = 'SW RF, W/m'
+        elif var_short == 'rf_lw':
+            ylabel = 'LW RF, W/m'
+        elif var_short == 'sza':
+            ylabel = 'Solar zenith angle, $^\\circ$'
+        elif var_short == 'width':
+            ylabel = 'Contrail width, m'
+        else:
+            ylabel = var
+        if 'RF' in ylabel and (not width_mult):
+            ylabel += '$^2$'
+        
+        if return_name:
+            return data, ylabel
+        return data
+    
     def quickplot(self,ax_arr=None,label=None,vars=None,**kwargs):
         import matplotlib.pyplot as plt
         if vars is None:
@@ -177,46 +255,12 @@ class history_data_obj:
             if i_y == (n_y-1):
                 ax.set_xlabel('Time, hours')
             
-            width_mult = ' x width' in var
-            if width_mult:
-                var_short = var.replace(' x width','')
-                mult = self.width
-            else:
-                var_short = var
-                mult = 1.0
-            data = getattr(self,var_short,np.zeros_like(self.t) + np.nan) * mult
-            data_missing = np.all(np.isnan(data))
-
-            if width_mult:
-                if var == 'rf_net':
-                    ax.axhline(0,color='k',ls='--')
-                data *= self.width
+            data, ylabel = self.get_variable(var,return_name=True)
+            if var == 'rf_net':
+                ax.axhline(0,color='k',ls='--')
             ax.plot(t,data,label=label,**kwargs)
-            if var_short == 'ef':
-                ylabel = 'Cumulative energy\nforcing, J/m'
-            elif var_short == 'area':
-                ylabel = 'Ice sfc. area, m$^2$'
-            elif var_short == 'mass':
-                ylabel = 'Mass, kg/m'
-            elif var_short == 'n_total':
-                ylabel = 'Number, #/m'
-            elif var_short == 'segment_length':
-                ylabel = 'Segment length, m'
-            elif var_short == 'rf_net':
-                ylabel = 'Net RF, W/m'
-            elif var_short == 'rf_sw':
-                ylabel = 'SW RF, W/m'
-            elif var_short == 'rf_lw':
-                ylabel = 'LW RF, W/m'
-            elif var_short == 'sza':
-                ylabel = 'Solar zenith angle, $^\\circ$'
-            elif var_short == 'width':
-                ylabel = 'Contrail width, m'
-            else:
-                ylabel = var
-            if 'RF' in ylabel and (not width_mult):
-                ylabel += '$^2$'
-            if data_missing:
+
+            if data is None:
                 ax.text(0.5, 0.5, 'Data not stored', ha='center', va='center', transform=ax.transAxes)
             ax.set_ylabel(ylabel)
         return f, ax_arr
