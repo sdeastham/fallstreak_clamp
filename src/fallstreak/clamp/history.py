@@ -178,22 +178,21 @@ class history_data_obj:
             var_short = var
             mult = 1.0
         
-        if integrated:
-            if var_short == 'rf_net':
-                data_raw = self.ef
-            else:
-                data_raw = getattr(self,var_short,None)
-                if data_raw is not None:
-                    data_raw = np.nansum(data_raw[:self.i_store] * np.diff(np.concatenate(([0], self.t[:self.i_store]))), axis=0)
-        
         data_raw = getattr(self,var_short,None)
+
         if data_raw is None:
             if return_name:
                 return None, None
             return None
-        
+
         # Use a copy to avoid accidentally modifying the stored data
         data = data_raw.copy() * mult
+
+        # Energy forcing is already integrated, so don't integrate again
+        if integrated and (not var_short == 'ef'):
+            # Need a delta-t for the last entry
+            dt = np.diff(np.concatenate((self.t[:self.i_store], [self.t[self.i_store-1]+(self.t[self.i_store-1]-self.t[self.i_store-2])])))
+            data[:self.i_store] = np.nancumsum(data[:self.i_store] * dt, axis=0)
         
         if var_short == 'ef':
             ylabel = 'Cumulative energy\nforcing, J/m'
@@ -256,13 +255,15 @@ class history_data_obj:
                 ax.set_xlabel('Time, hours')
             
             data, ylabel = self.get_variable(var,return_name=True)
-            if var == 'rf_net':
-                ax.axhline(0,color='k',ls='--')
-            ax.plot(t,data,label=label,**kwargs)
+            ax.set_ylabel(ylabel)
 
             if data is None:
                 ax.text(0.5, 0.5, 'Data not stored', ha='center', va='center', transform=ax.transAxes)
-            ax.set_ylabel(ylabel)
+            else:
+                if var == 'rf_net':
+                    ax.axhline(0,color='k',ls='--')
+                ax.plot(t,data,label=label,**kwargs)
+            
         return f, ax_arr
     
     def quickplot_slice(self,ax_arr=None,time=3600.0,**kwargs):
@@ -360,6 +361,7 @@ class history_data_obj:
             self.rf_net[i] = rf_net
             self.width[i] = layer_width
             self.sza[i] = sza
+            # EF is integrated
             if i > 0:
                 self.ef[i] = self.ef[i-1] + (rf_net * layer_width * (t - self.t[i-1]))
             else:
