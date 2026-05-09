@@ -11,7 +11,9 @@ CLAMP approximates the behaviour of contrail ice by simulating ice crystals as L
 
 ### Requirements
 
-At minimum, CLAMP requires installation of the following packages:
+CLAMP uses Git Large File Storage (LFS) to handle data required for radiative transfer calculations. It is strongly recommended that you download and install git lfs (including running the command `git lfs install`) before cloning the CLAMP repository.
+
+At minimum, CLAMP requires installation of the following Python packages to simulate the physical evolution of a contrail:
 
 * numpy
 * scipy
@@ -20,6 +22,17 @@ At minimum, CLAMP requires installation of the following packages:
 * tqdm
 * xarray
 * netcdf4
+* numba
+
+The following packages are required to use the 2nd-order advection solver:
+
+* petsc
+* petsc4py
+
+The following packages are required to perform radiative forcing calculations:
+
+* pytz
+* pysolar
 
 CLAMP has been tested with Python 3.11 and 3.12.
 
