@@ -841,7 +841,7 @@ class simulator_obj:
             n_store = int(np.ceil(n_seconds/dt_store))
             self.history = history_data_obj(self.aerosol.n_clusters_max,store_point_timeseries=self.store_point_timeseries,
                                             gridded_vars=self.gridded_vars,n_t=n_store+1,rf_method=self.rf_method if self.rf_lookup else None)
-            self.history.store(self.t,self.aerosol,self.met,self.segment_length)
+            self.history.store(self.t,self.aerosol,self.met,self.segment_length,t_cpu=self.runtime)
             self.next_store += dt_store
         
         if self.aerosol.n_clusters == 0:
@@ -860,7 +860,7 @@ class simulator_obj:
             t_prev = self.t
             self.advance()
             if self.t >= self.next_store:
-                self.history.store(self.t,self.aerosol,self.met,self.segment_length)
+                self.history.store(self.t,self.aerosol,self.met,self.segment_length,t_cpu=self.runtime)
                 self.next_store += dt_store
             self.met.advance(self.t-t_prev)
             pbar.update(int(self.t-t_prev))

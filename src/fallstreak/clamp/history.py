@@ -20,7 +20,7 @@ class history_data_obj:
         self.vars_0d = [] # Scalar - e.g. time
         self.vars_p = [] # Variables with a size of N (points)
         
-        self.vars_0d += ['t','n_total','mass','area','segment_length','temperature_offset']
+        self.vars_0d += ['t','t_cpu','n_total','mass','area','segment_length','temperature_offset']
         if self.rf_method is not None:
             self.vars_0d += ['rf_sw','rf_lw','rf_net','sza','width','ef']
             # Also store the state variables needed to reconstruct RF later if needed
@@ -333,7 +333,7 @@ class history_data_obj:
     def t_vec(self):
         return self.t[:self.i_store]
     
-    def store(self,t: float,aerosol_pop: aerosol,met: met_obj, segment_length=1000.0):
+    def store(self,t: float,aerosol_pop: aerosol,met: met_obj, segment_length=1000.0, t_cpu: float|None = None):
         # Store all relevant data
         i = self.i_store
         if i >= self.n_max:
@@ -344,6 +344,7 @@ class history_data_obj:
         
         # 0D variables
         self.t[i] = t
+        self.t_cpu[i] = t_cpu if t_cpu is not None else np.nan
         self.mass[i] = np.sum(aerosol_pop.cluster_mass) # kg ice/m
         self.n_total[i] = np.sum(aerosol_pop.crystals_per_cluster) # #/m
         self.area[i] = aerosol_pop.surface_area_total # m2
