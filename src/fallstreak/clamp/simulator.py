@@ -860,7 +860,7 @@ class simulator_obj:
             t_prev = self.t
             self.advance()
             if self.t >= self.next_store:
-                self.history.store(self.t,self.aerosol,self.met,self.segment_length,t_cpu=self.runtime)
+                self.history.store(self.t,self.aerosol,self.met,self.segment_length,t_cpu=time()-t_clock_start)
                 self.next_store += dt_store
             self.met.advance(self.t-t_prev)
             pbar.update(int(self.t-t_prev))
