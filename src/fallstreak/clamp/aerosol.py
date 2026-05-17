@@ -1126,6 +1126,39 @@ class aerosol:
         data = np.ones(len(nn_cluster_idx), dtype=np.float64)
         
         return row_ind, col_ind, data
+    
+    def compute_extinction(self,grid,iwc_grid=None,r_eff_grid=None):
+        # Compute extinction coefficient from ice water content and effective radius, using the parameterization from
+        # Ebert and Curry (1992) as described in Unterstrasser and Gierens (2010, part 1) (https://acp.copernicus.org/articles/10/2017/2010).
+        #  x_edge: 1D array of x coordinates of grid edges (m)
+        #  y_edge: 1D array of y coordinates of grid edges (m)
+        #  iwc_grid: 2D array of ice water content (kg/m3) on grid centers
+        #  r_eff_grid: 2D array of effective radius (m) on grid centers
+        # r_eff should be the radius of a sphere with the same volume/surface area ratio as the ice crystals, so it should be on the order of microns (1e-6 m)
+        # Ebert and Curry (1992) give this as the ratio of the volume density to the projected area density, which is equivalent to 3/2 times the ratio of the 
+        # volume density to the surface area density. See https://agupubs.onlinelibrary.wiley.com/doi/epdf/10.1029/91JD02472 if necessary.
+        x_edge = grid.x_edge
+        y_edge = grid.y_edge
+        # Only recompute these if they aren't given (to avoid expensive recomputation)
+        if iwc_grid is None:
+            iwc_grid = self.map_to_iwc(grid)
+        if r_eff_grid is None:
+            r_eff_grid = self.map_to_radius_grid(grid)
+        dx = np.diff(x_edge)
+        dy = np.diff(y_edge)
+        # Constants from Unterstrasser and Gierens (2010, part 1)
+        a_sw = 3.448 # m2/kg
+        b_sw = 2.431e-3 # m3/kg
+        # Extinction is in 1/m
+        inv_r_eff = np.divide(1.0,r_eff_grid,
+            out=np.zeros_like(r_eff_grid, dtype=float),
+            where=r_eff_grid > 0.0
+        )
+        extinction = iwc_grid * (a_sw + b_sw * inv_r_eff)
+        # Vertical optical depth in each column is unitless, horizontal optical depth in each row is unitless
+        vertical_od = np.sum(extinction * dy[:, np.newaxis], axis=0)
+        horizontal_od = np.sum(extinction * dx[np.newaxis, :], axis=1)
+        return extinction, vertical_od, horizontal_od
 
 # Code first draft generated using Gemini Flash 2.5, refined by hand
 import numpy as np

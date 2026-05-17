@@ -22,7 +22,7 @@ class history_data_obj:
         
         self.vars_0d += ['t','t_cpu','n_total','mass','area','segment_length','temperature_offset']
         if self.rf_method is not None:
-            self.vars_0d += ['rf_sw','rf_lw','rf_net','sza','width','ef']
+            self.vars_0d += ['rf_sw','rf_lw','rf_net','sza','width','ef','optical_depth','extinction']
             # Also store the state variables needed to reconstruct RF later if needed
             if store_rf_state:
                 self.vars_0d += ['rf_iwc','rf_reff','rf_cloud_temperature','rf_layer_depth']
@@ -54,6 +54,9 @@ class history_data_obj:
         self.store_radius = 'r_grid' in self.vars_2d
         self.store_area = 'area_grid' in self.vars_2d
         self.store_vfall = 'vfall' in self.vars_p
+        self.store_extinction = 'extinction_grid' in self.vars_2d
+        # Currently this is calculated if RF calculation is enabled
+        self.store_optical_depth = 'optical_depth' in self.vars_0d
 
         # How many cluster IDs have been used?
         self.n_points_used = 0
@@ -351,6 +354,7 @@ class history_data_obj:
         self.segment_length[i] = segment_length
         self.temperature_offset[i] = met.T_offset_gravity_waves # K
 
+        layer_width = None
         if self.rf_method is not None:
             (iwc, reff, sza, cloud_temperature, layer_width, layer_depth, shape, rf_sw, rf_lw, rf_net) = \
                                                             self.rf_method.rf_from_state(
@@ -376,24 +380,46 @@ class history_data_obj:
                 self.rf_layer_depth[i] = layer_depth
 
         grid = met.grid
-        # Variable-size 1D variables
+
+        # Only compute the ones we need to store, since some of them can be expensive to compute and we don't want to compute them if we're not going to store them
+        # This also allows us to reuse the same computed variable for multiple outputs if needed (e.g. IWC is needed for both the IWC grid and the extinction grid, so we only compute it once if we're storing both)
+        stored_iwc = None
+        stored_radius = None
+        stored_extinction_grid = None
         if self.store_2d:
+            # Variable-size 1D variables
             self.x_edge.append(grid.x_edge.copy())
             self.y_edge.append(grid.y_edge.copy())
             self.temperature.append(met.T_mean.copy())
         
             # Variable-size 2D variables
             if self.store_iwc:
-                self.iwc_grid.append(aerosol_pop.map_to_iwc(grid))
+                stored_iwc = aerosol_pop.map_to_iwc(grid)
+                self.iwc_grid.append(stored_iwc)
             if self.store_rhi:
                 self.rhi_grid.append(met.relative_humidity_ice.copy())
             if self.store_ndens:
                 self.ndens_grid.append(aerosol_pop.map_to_number_density(grid))
             if self.store_radius:
-                self.r_grid.append(aerosol_pop.map_to_radius_grid(grid))
+                stored_radius = aerosol_pop.map_to_radius_grid(grid)
+                self.r_grid.append(stored_radius)
             if self.store_area:
                 self.area_grid.append(aerosol_pop.map_to_area_grid(grid))
-            
+            if self.store_extinction:
+                stored_extinction_grid, vertical_od, horizontal_od = aerosol_pop.compute_extinction(grid,iwc_grid=stored_iwc,r_eff_grid=stored_radius)
+                self.extinction_grid.append(stored_extinction_grid)
+
+        if self.store_optical_depth:
+            if stored_extinction_grid is None:
+                stored_extinction_grid, vertical_od, horizontal_od = aerosol_pop.compute_extinction(grid,iwc_grid=stored_iwc,r_eff_grid=stored_radius)
+            if layer_width is None:
+                iwc, reff, cloud_temperature, layer_depth, layer_width = calculate_layer_average_properties(aerosol_pop,met)
+            total_od = np.sum(vertical_od * np.diff(grid.x_edge))/layer_width
+            # Units of meters?
+            self.optical_depth[i] = total_od
+            # Units of meters
+            self.extinction[i] = np.sum(stored_extinction_grid * grid.area)
+
         # Point-size variables
         if self.store_point_timeseries:
             self.store_point_data(t,aerosol_pop,met)
