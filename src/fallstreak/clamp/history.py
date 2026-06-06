@@ -7,7 +7,7 @@ from .grid import grid_obj
 class history_data_obj:
     # Object to store data
     def __init__(self,n_clusters_max = None, gridded_vars = ['iwc','rhi','ndens','r'], store_point_timeseries: bool = False, n_t: int=1000, rf_method=None,
-                 store_rf_state: bool = True, store_vfall: bool = True):
+                 store_rf_state: bool = True, store_vfall: bool = True, store_T_profile: bool = True):
         # Store the dimensions of arrays which might be extended over time
         self.i_store = 0
         self.n_max = n_t
@@ -31,6 +31,8 @@ class history_data_obj:
         if gridded_vars is not None and len(gridded_vars) > 0:
             self.vars_1d += ['x_edge','y_edge','temperature']
             self.vars_2d += [f'{x.lower()}_grid' for x in gridded_vars]
+        elif store_T_profile:
+            self.vars_1d += ['y_edge','temperature']
         self.store_point_timeseries = store_point_timeseries
         if self.store_point_timeseries:
             self.vars_p += ['x','y','radius','rhi']
@@ -386,11 +388,14 @@ class history_data_obj:
         stored_iwc = None
         stored_radius = None
         stored_extinction_grid = None
+        
+        if 'temperature' in self.vars_1d or self.store_2d:
+            self.y_edge.append(grid.y_edge.copy())
+            self.temperature.append(met.T_mean.copy())
+        
         if self.store_2d:
             # Variable-size 1D variables
             self.x_edge.append(grid.x_edge.copy())
-            self.y_edge.append(grid.y_edge.copy())
-            self.temperature.append(met.T_mean.copy())
         
             # Variable-size 2D variables
             if self.store_iwc:
