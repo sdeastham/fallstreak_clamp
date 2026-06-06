@@ -847,7 +847,9 @@ def generate_layer(p_flight: float, T_flight: float, p_layer_base: float, layer_
                    p_limits=None,lapse_rate:float=-9.8+0.667*2.5,
                    subsat_rhi:float=0.4,dt_met:float=3600.0,brunt_vaisala:float=0.0115,
                    n_met:int=100,n_hours:int=24,rhi_fade_time:float=np.inf,
-                   updraft_cm_s:float=0.0,updraft_halt:float=np.inf,p_layer_ceil:float=0.0):
+                   updraft_cm_s:float=0.0,updraft_halt_time:float=np.inf,
+                   updraft_halt_abs_dT:float=np.inf,p_layer_ceil:float=0.0,
+                   transition_depth=0.0):
     '''Generate a representation of a single-layer ISSR.
     p_flight: pressure at flight altitude, hPa
     T_flight: temperature at flight altitude, K
@@ -856,15 +858,17 @@ def generate_layer(p_flight: float, T_flight: float, p_layer_base: float, layer_
     shear -- vertical wind shear throughout the domain, m/s/km
     p_limits -- upper and lower pressure boundaries, hPa [default calculated from given data]
     lapse_rate -- temperature change with altitude, K/km
-    subat_rhi -- relative humidity w.r.t. ice outside the layer, fraction [default 0.4]
+    subsat_rhi -- relative humidity w.r.t. ice outside the layer, fraction [default 0.4]
     dt_met -- time step between met data samples, seconds [default 3600.0]
     brunt_vaisala -- Brunt-Väisälä frequency, s-1 [default 0.0115]
     n_met -- number of points to interpolate the met to [default 100]
     n_hours -- number of hours of data to calculate [default 24]
     fade_time -- number of hours before RHi in layer falls to 1.0 [default infinite - no fade]
     updraft_cm_s -- updraft speed, cm/s [default 0.0]
-    updraft_halt -- time at which to halt the updraft, seconds [default infinite - persists forever]
+    updraft_halt_time -- time at which to halt the updraft, seconds [default infinite - persists forever]
+    updraft_halt_abs_dT -- maximum absolute temperature change before halting the updraft, K [default infinite - no halt]
     p_layer_ceil -- pressure of the transition above the layer, hPa [default is 0, i.e. no upper transition]
+    transition_depth -- depth of the transition from subsaturated to supersaturated, m [default 0, i.e. step change]
     '''
     # Make sure the pressure limits capture the flight and the layer base
     p_base = max([p_limits[0] if p_limits is not None else 0.0,p_layer_base * 1.2,p_flight * 1.2])
@@ -875,21 +879,34 @@ def generate_layer(p_flight: float, T_flight: float, p_layer_base: float, layer_
     #print(f'Generating layer met data from {p_ceil:.2f} hPa to {p_base:.2f} hPa over {n_times} time steps')
     p_met = np.flip(np.logspace(np.log10(p_ceil),np.log10(p_base),n_met))
     y_met = -1.0 * atm_physics.hydrostatic_delta_z(lapse_rate/1000.0,T_flight,p_flight*100.0,p_met*100.0)
+    y_base = -1.0 * atm_physics.hydrostatic_delta_z(lapse_rate/1000.0,T_flight,p_flight*100.0,p_layer_base*100.0)
+    rhi_weights = np.zeros_like(y_met)
     T_met = np.zeros((n_times,n_met)) # Placeholder
     pressure_velocity = np.zeros((n_times,n_met)) # Placeholder
+    updraft_cm_s_vec = np.zeros(n_times)
     rhi_met = np.zeros((n_times,n_met)) + subsat_rhi
-    in_layer = np.logical_and(p_met > p_layer_ceil,p_met < p_layer_base)
+    #in_layer = np.logical_and(p_met > p_layer_ceil,p_met < p_layer_base)
+    rhi_weights = np.clip((y_met - y_base + transition_depth) / transition_depth, 0.0, 1.0)
+    updraft_dT = 0.0
+    T_flight_new = T_flight
+    p_flight_new = p_flight
     for i_time in range(n_times):
         if not np.isinf(rhi_fade_time):
             current_layer_rhi = max(subsat_rhi,layer_rhi + (1.0 - layer_rhi) * t_met[i_time] / (3600.0*rhi_fade_time))
         else:
             current_layer_rhi = layer_rhi
-        rhi_met[i_time,in_layer] = current_layer_rhi
+        rhi_met[i_time,:] += (current_layer_rhi-subsat_rhi) * rhi_weights
         T_met[i_time,:] = T_flight + y_met * (lapse_rate/1000.0)
+        # How much has the temperature changed at the reference pressure level due to the updraft?
+        updraft_dT = T_flight_new - T_flight
         # Convert m/s to Pa/s using ideal gas law and hydrostatic relation
-        if t_met[i_time] < updraft_halt:
-            density = p_met * 100.0 * molar_mass_air / (R_universal * T_met[i_time,...])
-            pressure_velocity[i_time,:] = updraft_cm_s * 1.0e-2 * density * g0
+        if t_met[i_time] < updraft_halt_time and np.abs(updraft_dT) < updraft_halt_abs_dT:
+            updraft_cm_s_vec[i_time] = updraft_cm_s
+            density = (p_met * 100.0) * molar_mass_air / (R_universal * T_met[i_time,...])
+            pressure_velocity[i_time,:] = (updraft_cm_s * 1.0e-2) * density * g0 # Convert cm/s to m/s, then to Pa/s
+            p_flight_new += pressure_velocity[i_time,0] * dt_met * 0.01 # Convert to hPa
+            # Adiabatic temperature change with compression/expansion: T2 = T1 * (p2/p1)^(R/cp) = T1 * (p2/p1)^((gamma-1)/gamma))
+            T_flight_new = T_flight * np.power(p_flight_new/p_flight, gamma_minus_one_over_gamma)
     
     # Convert m/s/km to m/s/m
     shear_met = np.zeros((n_times,n_met)) + shear * 1.0e-3
@@ -897,6 +914,6 @@ def generate_layer(p_flight: float, T_flight: float, p_layer_base: float, layer_
     met = {}
     met['met_type'] = 'arbitrary'
     met['arguments'] = {'horizontal_eddy_diffusivity': 10.0}
-    met['data'] = {'time': t_met, 'pressure': p_met, 'temperature': T_met, 'rhi': rhi_met, 'shear': shear_met, 'omega': pressure_velocity}
+    met['data'] = {'time': t_met, 'pressure': p_met, 'temperature': T_met, 'rhi': rhi_met, 'shear': shear_met, 'omega': pressure_velocity, 'updraft_cm_s': updraft_cm_s_vec}
     met['brunt_vaisala'] = brunt_vaisala
     return met

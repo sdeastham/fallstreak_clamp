@@ -10,10 +10,13 @@ simulator:
   store_point_timeseries: false
   force_garbage_collection: false
   check_rhi: false
+  use_petsc: true
 early_plume:
   check_SAC: true
-  model: brauer_2021
+  model: brauer_2021 # Options: 'none', 'fixed', 'brauer_2021'
   minimum_particle_ei: 1e13
+vortex_phase:
+  vortex_loss_model: LU2025 # Options: 'none', 'LU2025'
 grid:
   dx: 10.0
   dy: 5.0
@@ -33,6 +36,8 @@ aerosol:
   n_clusters: 2000
   mesh_init: false
   y_boundary: -.inf
+  assignment_block_size: 1
+  use_block_assignment: false
   deposition_coefficient: 0.5
   sublimation_coefficient: 0.5
 

@@ -159,6 +159,9 @@ class early_plume_obj():
         elif epm_choice == 'fixed':
             # Use the fraction passed in earlier
             surviving_particle_ei = floored_particle_ei
+        elif epm_choice == 'none':
+            # Assume 100% conversion of soot to ice crystals, and no losses in the jet phase
+            surviving_particle_ei = initial_particle_ei
         else:
             raise ValueError('Invalid choice of early plume model.')
         
@@ -191,7 +194,7 @@ class simulator_obj:
             early_plume_model = early_plume_obj(model='fixed',minimum_particle_ei=0.0,
                                                 check_SAC=False,verbose=verbose)
 
-        # Not actually used (yet), but helpful to have a reference to it
+        # Will already have been used, but helpful to have a reference to it
         self.early_plume_model = early_plume_model
 
         # Did not survive vortex sinking
@@ -531,9 +534,10 @@ class simulator_obj:
         simulator_config['simulator']['rng_seed'] = original_rng_seed
 
         # Unpack the options
-        flight_opts = simulator_config['flight']
-        met_opts    = simulator_config['met']['arguments']
-        epm_opts    = simulator_config['early_plume']
+        flight_opts         = simulator_config['flight']
+        met_opts            = simulator_config['met']['arguments']
+        epm_opts            = simulator_config['early_plume']
+        vortex_loss_model   = (simulator_config['vortex_phase']['vortex_loss_model'] if 'vortex_phase' in simulator_config.keys() and 'vortex_loss_model' in simulator_config['vortex_phase'].keys() else 'LU2025').lower()
 
         p_flight        = flight_opts['p_flight']
         flight_velocity = flight_opts['flight_velocity']
@@ -624,6 +628,14 @@ class simulator_obj:
                                                                     rh_ice=local_rhi*100.0, EI_ice_eff=activated_particle_ei,
                                                                     brunt_vaisala=brunt_vaisala)
         
+        if vortex_loss_model.lower() == 'none':
+            f_survival = 1.0
+        elif vortex_loss_model.lower() == 'lu2025':
+            # Use the default vortex loss model from Lottermoser and Unterstrasser (2025)
+            pass
+        else:
+            raise ValueError('Invalid vortex loss model specified in configuration.')
+
         n_crystals = activated_particle_ei * fuel_rate / flight_velocity # crystals/m
         if f_survival <= 0.0:
             # Contrail did not survive vortex sinking
@@ -633,6 +645,7 @@ class simulator_obj:
         elif verbose:
             print(f'{f_survival:.3%} of post-jet ice particles survived vortex sinking.')
             print(f'Initial soot EI of {flight_opts["soot_ei"]:.4e} particles per kg')
+            print(f'Vortex loss model: {vortex_loss_model.upper():s}')
             print(f' -> Fuel burn of {fuel_rate*1.0e3:.2f} g/s')
             print(f' -> Flight velocity of {flight_velocity:.1f} m/s')
             print(f' --> Fuel rate of {1e3*fuel_rate/flight_velocity:.1f} kg/km')
@@ -829,6 +842,7 @@ class simulator_obj:
                     t_met_end = t_met[i_met+1]
                 dt_section = t_met_end - self.t
                 t_before = self.t
+                #print(f'Running from t={self.t:.1f} s to t={t_met_end:.1f} s with met index {i_met} [T_ref: {self.met.T_reference:.2f}, updraft: {self.met.updraft_cm_s:.2f}]')
                 self.run_fixed(dt_store=dt_store,n_seconds=dt_section,verbose=False,pbar=pbar,**kwargs)
                 # Allow for the fact that the step may not have completed
                 #pbar.update(int(self.t - t_before))
