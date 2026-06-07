@@ -88,13 +88,22 @@ class history_data_obj:
         n_valid = np.sum(np.logical_not(np.isnan(self.t)))
         # Ragged data needs to be specially handled. Save each sample
         # as a separate variable
+        ragged_vars = []
+        ragged_var_names = []
         if save_2d:
-            for label, vec in zip(['1D','2D'],[self.vars_1d,self.vars_2d]):
+            ragged_vars += [self.vars_1d,self.vars_2d]
+            ragged_var_names += ['1D','2D']
+        elif 'temperature' in self.vars_1d:
+            ragged_vars += [self.vars_1d]
+            ragged_var_names += ['1D']
+        print('RAGGED_VARS', ragged_vars) # DEBUG DEBUG DEBUG
+        if len(ragged_vars) > 0:
+            for ragged_var_name, vec in zip(ragged_var_names, ragged_vars):
                 for var in vec:
-                    var_label = var + '__' + label + 'T'
+                    var_label = var + '__' + ragged_var_name + 'T'
                     all_data = getattr(self,var)
                     for i_sample in range(n_valid):
-                        save_dict[f'{var:s}__{label:s}T{i_sample:08d}'] = all_data[i_sample]
+                        save_dict[f'{var:s}__{ragged_var_name:s}T{i_sample:08d}'] = all_data[i_sample]
                 
         np.savez(f,allow_pickle=False,**save_dict)
     
@@ -392,6 +401,7 @@ class history_data_obj:
         if 'temperature' in self.vars_1d or self.store_2d:
             self.y_edge.append(grid.y_edge.copy())
             self.temperature.append(met.T_mean.copy())
+            print('N_TEMPERATURE', len(self.temperature)) # DEBUG DEBUG DEBUG
         
         if self.store_2d:
             # Variable-size 1D variables
