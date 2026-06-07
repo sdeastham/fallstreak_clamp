@@ -96,7 +96,6 @@ class history_data_obj:
         elif 'temperature' in self.vars_1d:
             ragged_vars += [self.vars_1d]
             ragged_var_names += ['1D']
-        print('RAGGED_VARS', ragged_vars) # DEBUG DEBUG DEBUG
         if len(ragged_vars) > 0:
             for ragged_var_name, vec in zip(ragged_var_names, ragged_vars):
                 for var in vec:
@@ -401,7 +400,6 @@ class history_data_obj:
         if 'temperature' in self.vars_1d or self.store_2d:
             self.y_edge.append(grid.y_edge.copy())
             self.temperature.append(met.T_mean.copy())
-            print('N_TEMPERATURE', len(self.temperature)) # DEBUG DEBUG DEBUG
         
         if self.store_2d:
             # Variable-size 1D variables
