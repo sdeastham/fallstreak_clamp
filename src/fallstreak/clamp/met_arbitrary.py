@@ -212,7 +212,8 @@ class met_obj:
         self.update_time(dt)
         self.gw_forcing_function(self.t_current)
 
-    def set_profiles(self,p_met=None,T_met=None,rhi_met=None,shear_met=None,wind_met=None,updraft_cm_s=0.0,first_call=False):
+    def set_profiles(self,p_met=None,T_met=None,rhi_met=None,shear_met=None,
+                     wind_met=None,updraft_cm_s=0.0,first_call=False,met_temperature_override=False):
         # Set vertical profiles for meteorological data - the boundary condition
         
         # New T or RHi vectors need to be interpreted, as the vertical temperature profile
@@ -252,7 +253,7 @@ class met_obj:
         # The temperature profile can only be set at 
         # simulation start. After initialization, it
         # is assumed that temperature is fixed.
-        if new_T and first_call:
+        if new_T and (first_call or met_temperature_override):
             self.T_met = T_met # K
             self.T_boundary = T_met.copy()
         

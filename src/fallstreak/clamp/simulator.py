@@ -307,6 +307,11 @@ class simulator_obj:
         # Do we use different buffer region sizes on left and right?
         self.directional_buffering = True
 
+        # Do we force temperatures to be updated to evolving meteorology? This is NOT
+        # recommended for general use, but is used in the evolving met test case
+        # to demonstrate the effect of thermodynamic inconsistency
+        self.met_temperature_override = False
+
         # Do we use a lookup table for radiative forcing calculations?
         self.rf_lookup = rf_lookup
         if self.rf_lookup:
@@ -812,6 +817,10 @@ class simulator_obj:
                     # Only one updraft given for all altitudes
                     updraft_cm_s = updraft_met[i_met]
                 met_args['updraft_cm_s'] = updraft_cm_s
+            # Force temperature inside the tracked volume to change with
+            # the boundary conditions. This is NOT recommended!
+            if self.met_temperature_override and evolve_T:
+                met_args['met_temperature_override'] = True
             return met_args
         
         # Check which meteorology period we are in
