@@ -337,6 +337,86 @@ class met_obj:
         p_h2o_Pa = self.p_sat_ice * rhi_profile
         return self.air_molec_density*p_h2o_Pa/(self.p_mid * 100.0)
     
+    @staticmethod
+    def oneshot_pressures_to_altitudes(p_met, p_reference, T_met, p_edge_met=None, lapse_met=None):
+        altitude_emit = isa.pressure_to_altitude([p_reference])[0] # m, from ISA only
+        n_met = p_met.size
+
+        assert (p_reference < p_met[0] and p_reference > p_met[-1]), f'Reference pressure {p_reference:10.3f} Pa not found within met data range of {p_met[0]:10.3f} to {p_met[-1]:10.3f}'
+
+        # Only update pressures on first run
+        if p_edge_met is None:
+            assert np.all(np.diff(p_met) < 0), 'Pressures must decrease monotonically in met data'
+            # Don't allow the target pressure to be in the extrapolated region above and below..
+            p_edge_met = np.zeros(n_met + 1)
+            
+            # Set edge pressures as mean values, and extrapolate to +/- dp/2
+            p_edge_met[1:-1] = (p_met[:-1] + p_met[1:])/2.0
+            p_edge_met[0]  = p_edge_met[ 1] - (p_edge_met[ 1]-p_met[0])
+            p_edge_met[-1] = max(0,p_edge_met[-2] + (p_met[-1]-p_edge_met[-2]))
+            p_edge_met_hPa = p_edge_met / 100.0 # hPa
+        
+        if lapse_met is None:
+            # Estimate the altitudes (really the delta from the emission altitude) at the edges in the met data
+            # Use the approach taken in APCEMM: https://github.com/sdeastham/APCEMM/blob/main/Code.v05-00/src/Core/Meteorology.cpp
+            const_factor = (R_universal/molar_mass_air)/g0
+            
+            # lapse_met is the lapse rate between mid-points. First is below the first mid-point,
+            # last is above the last mid-point - hence we need N+2
+            lapse_met = np.zeros(n_met+2)
+            for i in range(n_met-1):
+                T0 = T_met[i]
+                T1 = T_met[i+1]
+                dT = T1 - T0
+                if np.abs(dT) > 1.0e-10:
+                    temperature_factor = dT/np.log(T1/T0)
+                else:
+                    temperature_factor = T0
+                # Difference in altitude between met mid-points
+                dy = np.log(p_met[i]/p_met[i+1]) * const_factor * temperature_factor
+                lapse_met[i+1] = dT/dy
+            
+            # Extrapolate above and below
+            lapse_met[0] = lapse_met[1]
+            lapse_met[-1] = lapse_met[-2]
+        
+        lower_edge = 0.0
+        y_offset = 0.0
+        y_emit_found = False
+        p_ceil = p_edge_met[0]
+        y_met = np.zeros(n_met)
+        y_edge_met = np.zeros(n_met+1)
+        y_edge_met[0] = lower_edge
+        
+        for i in range(n_met):
+            p_base = p_ceil
+            p_ceil = p_edge_met[i+1]
+            p_mid = p_met[i]
+            T_mid = T_met[i]
+            # For each cell, we need to use two lapse rates: below 
+            # and above the cell mid-point
+            lapse_lower = lapse_met[i]
+            lapse_upper = lapse_met[i+1]
+            dy_lower = atm_physics.hydrostatic_delta_z(lapse_lower,T_mid,p_mid,p_base)
+            dy_upper = -1.0*atm_physics.hydrostatic_delta_z(lapse_upper,T_mid,p_mid,p_ceil)
+            y_met[i] = lower_edge + dy_lower
+            if (not y_emit_found) and (p_base >= p_reference) and (p_ceil < p_reference):
+                if p_reference > p_mid:
+                    y_offset = lower_edge + atm_physics.hydrostatic_delta_z(lapse_lower,T_mid,p_mid,p_reference)
+                else:
+                    y_offset = lower_edge + dy_lower - atm_physics.hydrostatic_delta_z(lapse_upper,T_mid,p_mid,p_reference)
+                y_emit_found = True
+            lower_edge += (dy_lower + dy_upper)
+            y_edge_met[i+1] = lower_edge
+        # Subtract the distance from the lower edge of the met to the emission point
+        y_met[:] -= y_offset
+        y_edge_met[:] -= y_offset        
+        altitude_met = y_met + altitude_emit # m from "surface"
+        altitude_edge_met = y_edge_met + altitude_emit # m from "surface"
+
+        # lapse_met is K/m
+        return p_edge_met_hPa, y_met, y_edge_met, altitude_met, altitude_edge_met, lapse_met
+
     def estimate_met_data_altitudes(self, first_run=True, update_lapse=True):
         # This is strictly calculating the altitude of each met data point relative to the reference altitude.
         p_met = self.p_met * 100.0 # Need Pa
