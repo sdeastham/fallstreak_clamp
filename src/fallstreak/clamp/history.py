@@ -508,7 +508,7 @@ class history_data_obj:
     def cluster_mass(self):
         # Return the total ice mass in each cluster, in kg/cluster
         r = self.radius
-        mass = r * r * r * np.pi * (4.0/3.0) * 997.0 # t x N
+        mass = r * r * r * np.pi * (4.0/3.0) * 917.0 # t x N
         #return np.einsum('i,ij->ij',self.crystals_per_cluster,mass)
         return self.crystals_per_cluster * mass
     
