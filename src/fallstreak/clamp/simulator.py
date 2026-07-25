@@ -661,8 +661,8 @@ class simulator_obj:
             print(f' ---> Contrail initial area: {contrail_height*contrail_width:.1f} m2')
         
         # Add fuel water and recompute r_init
-        m_init = ((4.0/3.0) * np.pi * 997.0 * r_init * r_init * r_init) + (fuel_water/n_crystals)
-        r_init_modified = np.cbrt(3.0*m_init/(4.0*np.pi*997.0))
+        m_init = ((4.0/3.0) * np.pi * 917.0 * r_init * r_init * r_init) + (fuel_water/n_crystals)
+        r_init_modified = np.cbrt(3.0*m_init/(4.0*np.pi*917.0))
 
         if verbose:
             print(f'Mass of initial contrail crystals: {m_init*n_crystals*1000.0:.3f} g/m --> radius: {r_init_modified*1e6:.3f} µm')

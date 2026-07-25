@@ -35,7 +35,7 @@ class aerosol:
         # to approximate the spectral ripening effect.
         
         # Constants
-        self.density = 997.0 # kg/m3
+        self.density = 917.0 # kg/m3
         self._mass_factor = self.density * np.pi * 4.0 / 3.0
         self._mass_factor_cbrt = np.cbrt(self._mass_factor)
         
@@ -386,7 +386,7 @@ class aerosol:
             # as per Lewellen (2012). Values should be ~100 mJ/m2 at 273.15 K.
             # Converting from erg/cm2 to J/m2: multiply by 1e-3
             surface_tension = (141.0 - (0.15 * T)) * 1.0e-3
-            rho_ice = 997.0 # kg/m3
+            rho_ice = 917.0 # kg/m3
             a_k = 2.0 * surface_tension / (rho_ice * R_water * T)
         else:
             a_k = np.zeros(p.shape)
