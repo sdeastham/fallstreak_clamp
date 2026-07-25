@@ -967,6 +967,9 @@ def generate_layer(p_flight: float, T_flight: float, p_layer_base: float, layer_
     updraft_cm_s_vec = np.zeros(n_times)
     rhi_met = np.zeros((n_times,n_met)) + subsat_rhi
     #in_layer = np.logical_and(p_met > p_layer_ceil,p_met < p_layer_base)
+    # Avoid divide by zero
+    if np.abs(transition_depth) < 1.0e-6:
+        transition_depth = 1.0e-6
     rhi_weights = np.clip((y_met - y_base + transition_depth) / transition_depth, 0.0, 1.0)
     updraft_dT = 0.0
     T_flight_new = T_flight
