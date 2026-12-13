@@ -1,6 +1,6 @@
 import numpy as np
 from ..common import atm_physics
-from ..common.phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
+from ..common.phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro, cp_air
 
 import scipy.spatial
 import matplotlib.path
@@ -19,7 +19,10 @@ class aerosol:
                  n_clusters_max=1e5,habit='droxtal',ode_solver='RK23',ode_atol=None,ode_rtol=None,
                  ode_max_step=None,assignment_approach: int=2,yx_scaling: float=5.0,
                  diffuse_ice: bool=True, assignment_block_size: int=3, use_block_assignment: bool=True,
-                 deposition_coefficient=0.5,sublimation_coefficient=0.5,**kwargs):
+                 deposition_coefficient=0.5,sublimation_coefficient=0.5,
+                 thermal_accommodation_coefficient=0.7,kinetic_correction_mode: str='radius_dependent',
+                 velocity_calculation=None,habit_aspect_ratio=None,area_ratio=None,
+                 max_radius_factor=None,**kwargs):
         # Kelvin effect is off for most of the simulation as it matters most:
         #  a) during vortex sinking; and
         #  b) when particles compete in late contrail life.
@@ -103,7 +106,13 @@ class aerosol:
         self.velocity_calculation = self.id_stokes
         
         # Set the habit for fall speed and growth calculations
-        self.update_habit(habit)
+        self.update_habit(
+            habit,
+            aux_factor=habit_aspect_ratio,
+            area_ratio=area_ratio,
+            max_radius_factor=max_radius_factor,
+            velocity_calculation=velocity_calculation,
+        )
 
         self.assignment_approach = assignment_approach # Exclusive assignment, nearest-neighbour
         self.ode_solver = ode_solver # Recommend either RK23 or RK45
@@ -141,6 +150,13 @@ class aerosol:
         # Deposition and sublimation coefficients (accommodation coefficients)
         self.deposition_coefficient = deposition_coefficient
         self.sublimation_coefficient = sublimation_coefficient
+        self.thermal_accommodation_coefficient = thermal_accommodation_coefficient
+        if kinetic_correction_mode not in ('radius_dependent', 'linear'):
+            raise ValueError(
+                f"Unknown kinetic_correction_mode '{kinetic_correction_mode}'. "
+                "Expected 'radius_dependent' or 'linear'."
+            )
+        self.kinetic_correction_mode = kinetic_correction_mode
 
         # Clear pre-calculated quantities
         self.clear()
@@ -156,48 +172,75 @@ class aerosol:
         config = {}
         for key in ['allow_settling','allow_negative_values','yx_scaling','ode_atol','ode_rtol',
                     'ode_max_step','ode_modifiers','ode_solver','assignment_approach','habit',
-                    'velocity_calculation','n_clusters','mesh_init','y_boundary','kelvin_effect',
+                    'velocity_calculation','area_ratio','max_radius_factor','aspect_ratio',
+                    'n_clusters','mesh_init','y_boundary','kelvin_effect',
                     'assignment_block_size','use_block_assignment','deposition_coefficient',
-                    'sublimation_coefficient']:
+                    'sublimation_coefficient','thermal_accommodation_coefficient',
+                    'kinetic_correction_mode']:
             config[key] = getattr(self,key)
         return config
     
-    def update_habit(self,habit,aux_factor=None):
+    def update_habit(self,habit,aux_factor=None,area_ratio=None,max_radius_factor=None,velocity_calculation=None):
         habit_l = habit.lower()
         self.habit = habit_l
         if habit_l == 'droxtal':
             # Treat droxtals like spheres
             self.capacitance_factor = 1.0
-            self.velocity_calculation = self.id_stokes
+            default_vel_calc = self.id_stokes
             self.aspect_ratio = 1.0
+            self.area_ratio = 1.0
             self.max_radius_factor = 1.0
         elif habit_l == 'sphere':
             self.capacitance_factor = 1.0
-            self.velocity_calculation = self.id_stokes
+            default_vel_calc = self.id_stokes
             self.aspect_ratio = 1.0
+            self.area_ratio = 1.0
             self.max_radius_factor = 1.0
         elif habit_l == 'hex_column':
-            # Need the aspect ratio A = L/2a (where a is the
-            # half-width of the column and L is the length)
-            A = np.nan if aux_factor is None else aux_factor
-            # First need to convert the effective radius of the crystal as a 
-            # sphere into the face half-width "a". This is obviously a function
-            # of A, the aspect ratio.
-            radius_conversion = np.cbrt(4.0*np.pi/(9.0*np.sqrt(3)*A))
-            # Formula is Eqn 3 of Westbrook et al. 2008 (https://doi.org/10.1175/2007JAS2315.1)
+            # Aspect ratio A = L/(2a), where a is basal half-width and L is column length.
+            # Default A = 2.0 if not specified.
+            A = 2.0 if aux_factor is None else float(aux_factor)
+            if A <= 0.0:
+                raise ValueError(f'Aspect ratio for hex_column must be positive (got {A}).')
+            # Convert volume-equivalent spherical radius r_eq to basal half-width a:
+            # V = (3*sqrt(3)/2)*a^2*L = 3*sqrt(3)*A*a^3 = (4/3)*pi*r_eq^3
+            radius_conversion = np.cbrt(4.0*np.pi/(9.0*np.sqrt(3.0)*A))
+            # Eqn 3 of Westbrook et al. 2008 (https://doi.org/10.1175/2007JAS2315.1)
             self.capacitance_factor = radius_conversion*0.58*(1.0+0.95*np.power(A,0.75))
-            self.velocity_calculation = self.id_heymsfield
+            default_vel_calc = self.id_heymsfield
             self.aspect_ratio = A
-            self.max_radius_factor = 1.0
-            raise ValueError(f'Habit "{habit}" lacks aspect ratio and max radius data')
+            # Column falls with major axis horizontal (A >= 1): D_max = L = 2*A*a, A_r = 4/(pi*A)
+            if A >= 1.0:
+                self.max_radius_factor = A * radius_conversion
+                self.area_ratio = min(1.0, 4.0 / (np.pi * A))
+            else:
+                self.max_radius_factor = radius_conversion
+                self.area_ratio = 3.0 * np.sqrt(3.0) / (2.0 * np.pi)
         elif habit_l == 'plate':
+            # Hexagonal plate with aspect ratio A = L/(2a) <= 1 (default A = 0.2)
+            A = 0.2 if aux_factor is None else float(aux_factor)
+            if A <= 0.0:
+                raise ValueError(f'Aspect ratio for plate must be positive (got {A}).')
+            radius_conversion = np.cbrt(4.0*np.pi/(9.0*np.sqrt(3.0)*A))
             self.capacitance_factor = 2.0/np.pi
-            self.velocity_calculation = self.id_heymsfield
-            self.aspect_ratio = np.nan
-            self.max_radius_factor = np.nan
-            raise ValueError(f'Habit "{habit}" lacks aspect ratio and max radius data')
+            default_vel_calc = self.id_heymsfield
+            self.aspect_ratio = A
+            self.max_radius_factor = radius_conversion
+            # Basal hexagon projected normal to fall: A_proj / (pi*a^2) = 3*sqrt(3)/(2*pi)
+            self.area_ratio = 3.0 * np.sqrt(3.0) / (2.0 * np.pi)
         else:
             raise ValueError(f'Habit {habit} not recognized.')
+
+        # Allow explicit overrides for sensitivity studies (e.g. Heymsfield & Westbrook 2010
+        # with custom area ratio or non-Stokesian spheres)
+        if area_ratio is not None:
+            self.area_ratio = float(area_ratio)
+        if max_radius_factor is not None:
+            self.max_radius_factor = float(max_radius_factor)
+        if velocity_calculation is not None:
+            self.velocity_calculation = int(velocity_calculation)
+        else:
+            self.velocity_calculation = default_vel_calc
     
     @property
     def mass(self):
@@ -228,7 +271,7 @@ class aerosol:
         if self.velocity_calculation == self.id_stokes:
             v = atm_physics.stokes_fall_speed(T,dyn_visc,self.radius,rho,self.density)
         elif self.velocity_calculation == self.id_heymsfield:
-            v = atm_physics.heymsfield_fall_speed(T,dyn_visc,self.mass,self.radius*self.max_radius_factor,rho,self.crystal_aspect_ratio)
+            v = atm_physics.heymsfield_fall_speed(T,dyn_visc,self.mass,self.radius*self.max_radius_factor,rho,self.area_ratio)
         else:
             raise ValueError('Unknown velocity calculation.')
         return v
@@ -396,6 +439,72 @@ class aerosol:
         # The accommodation coefficient is NOT included here, so that it
         # can be applied later as a function of other variables if desired.
         return 4.0 * np.pi / (fki + fdi), a_k
+
+    @staticmethod
+    def calc_growth_rate_kinetic_params(p,T,e_sat,kelvin_effect,
+                                        alpha_dep,alpha_sub,alpha_T=0.7):
+        """Calculate per-cell continuum growth resistances and kinetic length scales
+        for the radius-dependent Pruppacher & Klett (2010) / Lamb & Verlinde (2011)
+        modified vapor diffusivity D_v*(r) and thermal conductivity K*(r).
+
+        Parameters
+        ----------
+        p : array-like
+            Pressure in hPa.
+        T : array-like
+            Temperature in K.
+        e_sat : array-like
+            Saturation vapor pressure over ice in hPa.
+        kelvin_effect : bool
+            Whether to compute the Kelvin critical radius a_k.
+        alpha_dep : float
+            Deposition (mass accommodation) coefficient (> 0).
+        alpha_sub : float
+            Sublimation (mass accommodation) coefficient (> 0).
+        alpha_T : float
+            Thermal accommodation coefficient (> 0, default 0.7).
+
+        Returns
+        -------
+        tuple
+            (fki, fdi, delta_v, delta_T, ell_v_dep, ell_v_sub, ell_T, a_k)
+        """
+        T_C = T - 273.15
+        p_Pa = p * 100.0
+        e_sat_Pa = e_sat * 100.0
+
+        # Thermal conductivity of air, W/(m K) (Kannuluik & Carman 1951)
+        K = 2.4058e-2 * (1.0 + 0.00317*T_C - 2.1e-6*T_C*T_C)
+        # Continuum water vapor diffusivity in air, m^2/s (Pruppacher & Klett 1997/2010)
+        h2o_diffusivity = 1.0e-4 * 0.211 * (1e3/p) * np.power(T/273.15, 1.94)
+
+        # Continuum diffusion and conduction resistance terms (m s / kg)
+        fdi = R_water * T / (h2o_diffusivity * e_sat_Pa)
+        Ls = atm_physics.latent_heat_sublimation(T)
+        fki = (Ls/(K*T)) * ((Ls/(R_water*T)) - 1.0)
+
+        # Molecular mean thermal speeds (m/s)
+        v_th_h2o = atm_physics.thermal_speed(T, molar_mass_water / avogadro)
+        v_th_air = atm_physics.thermal_speed(T, molar_mass_air / avogadro)
+
+        # Vapor and thermal jump lengths (m), approximated by molecular mean free paths
+        delta_v = 2.0 * h2o_diffusivity / v_th_h2o
+        delta_T = atm_physics.mean_free_path(T, p_Pa)
+
+        # Kinetic length scales (m): 4*D_v/(alpha*v_th) and 4*K/(alpha_T*rho_a*c_p*v_th_air)
+        rho_air = p_Pa * molar_mass_air / (R_universal * T)
+        ell_v_dep = 4.0 * h2o_diffusivity / (alpha_dep * v_th_h2o)
+        ell_v_sub = 4.0 * h2o_diffusivity / (alpha_sub * v_th_h2o)
+        ell_T = 4.0 * K / (alpha_T * rho_air * cp_air * v_th_air)
+
+        if kelvin_effect:
+            surface_tension = (141.0 - (0.15 * T)) * 1.0e-3
+            rho_ice = 917.0 # kg/m3
+            a_k = 2.0 * surface_tension / (rho_ice * R_water * T)
+        else:
+            a_k = np.zeros(p.shape)
+
+        return fki, fdi, delta_v, delta_T, ell_v_dep, ell_v_sub, ell_T, a_k
     
     # Vectors of the x and y indices corresponding to the current cluster centroid locations
     def x_idx(self,grid):
@@ -651,40 +760,52 @@ class aerosol:
         # Calculate the unchanged prefactors which can be reused for every re-evaluation
         alpha_growth = self.deposition_coefficient
         alpha_sublimation = self.sublimation_coefficient
-        growth_prefactor, a_k = self.calc_growth_rate_prefactors(p_cells,T_cells,e_sat_cells,self.kelvin_effect) # f_j, Mx1
-        # Allow for different accommodation coefficients for sublimation vs growth
-        growth_prefactor *= alpha_growth
-        sublimation_factor = alpha_sublimation / alpha_growth
-        
-        area_1d = grid.area.ravel()[idx_1d_unique]    
-        
+        area_1d = grid.area.ravel()[idx_1d_unique]
+
         # Constant factors
         # N = number of clusters
         # M = number of participating cells
-        #capacitance = self.radius # Ci, Nx1
         cluster_area = cell_assignments @ area_1d # Summed area for each cluster -> A_k, Nx1
-        zeta_factor = (T_cells/(area_1d*e_sat_cells*100.0)) * R_water # gives RHi when multipled by mass per unit length -> zeta_j, Mx1
-        alpha_factor = (1.0/self._mass_factor_cbrt) * np.power(self.crystals_per_cluster,2.0/3.0) / cluster_area # Does not change with each iteration
-        beta_factor = area_1d * growth_prefactor # Does not change with each iteration
-        B_factor = cell_assignments @ beta_factor
-        beta_zeta = beta_factor * zeta_factor
-
-        # Slightly repetitive
+        zeta_factor = (T_cells/(area_1d*e_sat_cells*100.0)) * R_water # gives RHi when multiplied by mass per unit length -> zeta_j, Mx1
         radius_factor = 1.0/(self._mass_factor_cbrt*np.cbrt(self.crystals_per_cluster))
-        
+
         # y is expressed in kg of water to facilitate the conservation equation
         y = np.zeros(n_vars)
         y[:n_cells] = met.h2o_mass.flat[idx_1d_unique]
         y[n_cells:] = cluster_mass
-        
-        if self.kelvin_effect:
-            growth_sys = growth_system(n_cells,self.n_clusters,alpha_factor,beta_factor,zeta_factor,
-                                       a_k,radius_factor,cell_assignments,sublimation_factor)
+
+        if self.kinetic_correction_mode == 'radius_dependent':
+            (fki, fdi, delta_v, delta_T, ell_v_dep, ell_v_sub, ell_T, a_k) = \
+                self.calc_growth_rate_kinetic_params(
+                    p_cells, T_cells, e_sat_cells, self.kelvin_effect,
+                    alpha_dep=alpha_growth, alpha_sub=alpha_sublimation,
+                    alpha_T=self.thermal_accommodation_coefficient
+                )
+            cluster_prefactor = self.capacitance_factor * self.crystals_per_cluster / cluster_area
+            growth_sys = growth_system_kinetic(
+                n_cells, self.n_clusters, cluster_prefactor, area_1d, zeta_factor,
+                fki, fdi, delta_v, delta_T, ell_v_dep, ell_v_sub, ell_T,
+                radius_factor, cell_assignments,
+                kelvin_effect=self.kelvin_effect, a_k=a_k
+            )
         else:
-            # Use optimized class-based approach for non-Kelvin case too
-            growth_sys = growth_system_no_kelvin(n_cells, self.n_clusters, alpha_factor, beta_factor,
-                                                  zeta_factor, B_factor, beta_zeta, cell_assignments,
-                                                  sublimation_factor)
+            growth_prefactor, a_k = self.calc_growth_rate_prefactors(p_cells,T_cells,e_sat_cells,self.kelvin_effect) # f_j, Mx1
+            # Allow for different accommodation coefficients for sublimation vs growth
+            growth_prefactor *= alpha_growth
+            sublimation_factor = alpha_sublimation / alpha_growth
+            alpha_factor = (self.capacitance_factor / self._mass_factor_cbrt) * np.power(self.crystals_per_cluster,2.0/3.0) / cluster_area
+            beta_factor = area_1d * growth_prefactor # Does not change with each iteration
+            B_factor = cell_assignments @ beta_factor
+            beta_zeta = beta_factor * zeta_factor
+
+            if self.kelvin_effect:
+                growth_sys = growth_system(n_cells,self.n_clusters,alpha_factor,beta_factor,zeta_factor,
+                                           a_k,radius_factor,cell_assignments,sublimation_factor)
+            else:
+                # Use optimized class-based approach for non-Kelvin case too
+                growth_sys = growth_system_no_kelvin(n_cells, self.n_clusters, alpha_factor, beta_factor,
+                                                      zeta_factor, B_factor, beta_zeta, cell_assignments,
+                                                      sublimation_factor)
         rhs = growth_sys.rhs
             
         solver_args = {}
@@ -1313,3 +1434,84 @@ class growth_system:
 
         dmdt = np.concatenate([dmdt_cells, dmdt_clusters])
         return dmdt
+
+
+class growth_system_kinetic:
+    """Growth/sublimation ODE system with full radius-dependent kinetic corrections
+    D_v*(r) and K*(r) (Pruppacher & Klett 2010; Lamb & Verlinde 2011), optionally
+    with the Kelvin effect.
+
+    Pre-indexes the fixed sparse cell_assignments matrix once per time step and
+    aggregates pair fluxes via np.bincount to avoid rebuilding sparse matrices on
+    every RHS evaluation while maintaining exact mass conservation.
+    """
+    def __init__(self, n_cells, n_clusters, cluster_prefactor, area_1d, zeta_factor,
+                 fki, fdi, delta_v, delta_T, ell_v_dep, ell_v_sub, ell_T,
+                 radius_factor, cell_assignments, kelvin_effect=False, a_k=None):
+        self.n_cells = n_cells
+        self.n_clusters = n_clusters
+        self.zeta_factor = zeta_factor
+        self.radius_factor = radius_factor
+        self.kelvin_effect = kelvin_effect
+
+        if not issparse(cell_assignments):
+            coo = csr_matrix(cell_assignments).tocoo()
+        else:
+            coo = cell_assignments.tocoo()
+
+        rows = coo.row.astype(np.intp, copy=False)
+        cols = coo.col.astype(np.intp, copy=False)
+        weights = coo.data
+
+        self.rows = rows
+        self.cols = cols
+
+        # Precompute per-pair geometric & thermodynamic constants
+        # pair_factor = 4*pi * (capacitance_factor * n_i / A_cluster_i) * (A_j * phi_{i,j})
+        self.pair_factor = 4.0 * np.pi * cluster_prefactor[rows] * area_1d[cols] * weights
+        self.fki_pair = fki[cols]
+        self.fdi_pair = fdi[cols]
+        self.delta_v_pair = delta_v[cols]
+        self.delta_T_pair = delta_T[cols]
+        self.ell_v_dep_pair = ell_v_dep[cols]
+        self.ell_v_sub_pair = ell_v_sub[cols]
+        self.ell_T_pair = ell_T[cols]
+        self.distinct_sub_coeff = not np.allclose(ell_v_dep, ell_v_sub)
+        if kelvin_effect:
+            self.a_k_pair = a_k[cols]
+
+    def rhs(self, t, y):
+        cell_mass = y[:self.n_cells]
+        cluster_mass = y[self.n_cells:]
+
+        # Radius for each cluster (0 for vanished clusters -> zero flux, no 1/r singularity)
+        pos_mass = np.maximum(cluster_mass, 0.0)
+        radius = np.cbrt(pos_mass) * self.radius_factor
+        r_pair = radius[self.rows]
+        r2_pair = r_pair * r_pair
+
+        # Driving supersaturation per (cluster, cell) pair
+        m_zeta = cell_mass * self.zeta_factor
+        if self.kelvin_effect:
+            kelvin_exp = np.exp(self.a_k_pair / np.maximum(r_pair, 1.0e-15))
+            driving = m_zeta[self.cols] - kelvin_exp
+        else:
+            driving = m_zeta[self.cols] - 1.0
+
+        # Select deposition vs sublimation kinetic length per pair
+        if self.distinct_sub_coeff:
+            ell_v = np.where(driving >= 0.0, self.ell_v_dep_pair, self.ell_v_sub_pair)
+        else:
+            ell_v = self.ell_v_dep_pair
+
+        # Singularity-free form of r * 4*pi / (F_k*(r) + F_d*(r)):
+        # 4*pi * r^2 / [F_k*(r^2/(r + delta_T) + ell_T) + F_d*(r^2/(r + delta_v) + ell_v)]
+        denom = (
+            self.fki_pair * (r2_pair / (r_pair + self.delta_T_pair) + self.ell_T_pair)
+            + self.fdi_pair * (r2_pair / (r_pair + self.delta_v_pair) + ell_v)
+        )
+        flux = self.pair_factor * (r2_pair / denom) * driving
+
+        dmdt_clusters = np.bincount(self.rows, weights=flux, minlength=self.n_clusters)
+        dmdt_cells = np.bincount(self.cols, weights=-flux, minlength=self.n_cells)
+        return np.concatenate([dmdt_cells, dmdt_clusters])

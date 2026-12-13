@@ -16,7 +16,7 @@ def mutate_config(config,rhi=1.1,gw=0.05,shear=6e-3,seed=None,temperature=None,u
     config['simulator']['force_garbage_collection'] = True
     config['met']['arguments']['shear'] = shear
     config['met']['arguments']['layer_rhi'] = rhi
-    config['met']['arguments']['gw_mean_fluctuation'] = gw # 0.15 default
+    config['met']['arguments']['gw_std_fluctuation'] = gw # 0.15 default
     if depth is not None:
         config['met']['layer_depth'] = depth
     if temperature is not None:
@@ -45,7 +45,7 @@ if __name__ == "__main__":
     n_vars_max = 10  # Maximum number of variables to test
     rng_draws = rng.uniform(0, 1, (n_tests_max, n_vars_max))
     # Generate random values for the parameters
-    # shear, gw_mean_fluctuation, rhi
+    # shear, gw_std_fluctuation, rhi
     # Use a fixed range for the parameters  
     def pull_vars(rng_draws, var_range):
         return rng_draws * (var_range[1] - var_range[0]) + var_range[0]
@@ -133,7 +133,7 @@ if __name__ == "__main__":
 
     _, ax_arr = plt.subplots(n_vars,2,figsize=(15,n_vars*5))
     i_ax = 0
-    for var, data in zip(['rhi', 'gw_mean_fluctuation', 'shear', 'temperature', 'updraft', 'depth'], [rhi, gw, shear, temperature, updraft, depth]):
+    for var, data in zip(['rhi', 'gw_std_fluctuation', 'shear', 'temperature', 'updraft', 'depth'], [rhi, gw, shear, temperature, updraft, depth]):
         ax = ax_arr[i_ax,0]
         for config in config_data.keys():
             ax.scatter(data, timings[config], label=config, marker='o')

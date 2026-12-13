@@ -542,6 +542,12 @@ class simulator_obj:
         flight_opts         = simulator_config['flight']
         met_opts            = simulator_config['met']['arguments']
         epm_opts            = simulator_config['early_plume']
+        if 'gw_mean_fluctuation' in met_opts:
+            raise ValueError(
+                "Parameter 'gw_mean_fluctuation' has been replaced by 'gw_std_fluctuation' "
+                "(gravity-wave vertical velocity standard deviation sigma_w in m/s; "
+                "Laplace scale b = sigma_w / sqrt(2))."
+            )
         vortex_loss_model   = (simulator_config['vortex_phase']['vortex_loss_model'] if 'vortex_phase' in simulator_config.keys() and 'vortex_loss_model' in simulator_config['vortex_phase'].keys() else 'LU2025').lower()
 
         p_flight        = flight_opts['p_flight']
@@ -561,7 +567,8 @@ class simulator_obj:
         if convert_from_layer:
             local_rhi = met_opts['layer_rhi']
             local_temperature = met_opts['reference_temperature']
-            lapse_rate = simulator_config['met']['arguments']['lapse_rate']
+            lapse_rate = simulator_config['met']['arguments']['lapse_rate'] # K/km
+            lapse_rate_K_per_m = lapse_rate * 1.0e-3
         else:
             # This loads all the data into the config object
             simulator_obj.read_arbitrary_met(simulator_config['met'])
@@ -573,12 +580,13 @@ class simulator_obj:
             # Use hydrostatic assumption to estimate the lapse rate at the emission point, which is needed for the Brunt-Vaisala frequency calculation.
             dT_dp = np.interp(p_flight,p_column,np.gradient(T_column,p_column)) # K per hPa - should be positive in general
             dp_dz = -1.0 * p_flight * molar_mass_air * g0 / (R_universal * local_temperature) # hPa per meter
-            lapse_rate = dT_dp * dp_dz
+            lapse_rate_K_per_m = dT_dp * dp_dz
+            lapse_rate = lapse_rate_K_per_m * 1.0e3 # K/km
 
         if brunt_vaisala is None:
             # Calculate the Brunt-Vaisala frequency at the emission point, and compare to the user-supplied one
             # Temperature in K, lapse rate in K/m, Brunt-Vaisala in 1/s
-            brunt_vaisala = atm_physics.calc_brunt_vaisala(local_temperature, lapse_rate * 1.0e-3)
+            brunt_vaisala = atm_physics.calc_brunt_vaisala(local_temperature, lapse_rate_K_per_m)
             if verbose:
                 print(f'Brunt-Väisälä frequency at emission point: {brunt_vaisala:.4f} 1/s (based on T = {local_temperature:.2f} K and lapse rate = {lapse_rate:.2f} K/km)')
         
@@ -606,7 +614,7 @@ class simulator_obj:
             met_opts['rhi_met'] = met_data['rhi'][0,:]
             met_opts['shear_met'] = met_data['shear'][0,:]
             # Copy in the old parameters
-            for key in ['updraft_cm_s','apply_gravity_waves','gw_mean_fluctuation','latitude','longitude','t_init',
+            for key in ['updraft_cm_s','apply_gravity_waves','gw_std_fluctuation','latitude','longitude','t_init',
                         'horizontal_eddy_diffusivity']:
                 if key in old_met['arguments']:
                     met_opts[key] = old_met['arguments'][key]
@@ -673,7 +681,8 @@ class simulator_obj:
                      'x_range': x_range, 'y_range': y_range}
         
         instance = cls(grid_opts=grid_opts,aerosol_opts=aerosol_opts,met_type='arbitrary',
-                       met_opts=met_opts | {'p_flight': p_flight}, vortex_loss_fraction=1.0-f_survival, **simulator_config['simulator'],
+                       met_opts=met_opts | {'p_flight': p_flight, 'brunt_vaisala_frequency': brunt_vaisala},
+                       vortex_loss_fraction=1.0-f_survival, **simulator_config['simulator'],
                        early_plume_model = epm)
         return instance
     
@@ -1135,7 +1144,7 @@ def read_apcemm_file(f_path,run_dir=None):
     met_args = {'horizontal_eddy_diffusivity': 10.0,
                 'latitude': 60.0,
                 'apply_gravity_waves': False,
-                'gw_mean_fluctuation': 0.1}
+                'gw_std_fluctuation': 0.1}
 
     met_opts = {'met_type': 'arbitrary',
                 'brunt_vaisala': opts['PARAMETER MENU']['METEOROLOGICAL PARAMETERS SUBMENU']['Brunt-Vaisala Frequency [s^-1] (double)'],

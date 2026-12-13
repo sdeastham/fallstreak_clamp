@@ -12,7 +12,7 @@ met:
     horizontal_eddy_diffusivity: 10.0
     latitude: 60.0 # Confirmed (gives f=1.26e-4)
     apply_gravity_waves: true
-    gw_mean_fluctuation: 0.15 # Confirmed (default in Fig. 3)
+    gw_std_fluctuation: 0.15 # Confirmed (default sigma_w in Fig. 3)
 flight:
   soot_ei: 2.8e14
   p_flight: 240.0 # Confirmed

@@ -1,6 +1,6 @@
 import numpy as np
 from ..common import atm_physics
-from ..common.phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro
+from ..common.phys_constants import R_universal, g0, molar_mass_air, molar_mass_water, avogadro, cp_air
 from .grid import grid_obj
 from ..common import atmos_isa_mini as isa # International Standard Atmosphere
 from datetime import datetime, timedelta
@@ -22,7 +22,15 @@ class met_obj:
     def __init__(self,grid: grid_obj,p_flight,p_met,T_met,rhi_met,shear_met=None,wind_met=None,
                  updraft_cm_s=0.0, t_init: datetime=None, horizontal_eddy_diffusivity: float=10.0,
                  latitude: float=60.0, longitude: float=0.0, brunt_vaisala_frequency: float=0.015, apply_gravity_waves: bool=True,
-                 gw_mean_fluctuation: float=0.1, rng=None, use_petsc: bool=False, advection_method: str='semilag'):
+                 gw_std_fluctuation: float=0.1, rng=None, use_petsc: bool=False, advection_method: str='semilag', **kwargs):
+        if 'gw_mean_fluctuation' in kwargs:
+            raise ValueError(
+                "Parameter 'gw_mean_fluctuation' has been replaced by 'gw_std_fluctuation' "
+                "(gravity-wave vertical velocity standard deviation sigma_w in m/s; "
+                "Laplace scale b = sigma_w / sqrt(2))."
+            )
+        if kwargs:
+            raise TypeError(f"Unexpected keyword argument(s) for met_obj: {', '.join(kwargs.keys())}")
         
         if isinstance(rng,int) or rng is None:
             self.rng = np.random.default_rng(rng)
@@ -61,19 +69,24 @@ class met_obj:
         self.apply_gravity_waves = apply_gravity_waves
         self.latitude = latitude
         self.longitude = longitude
+        self.brunt_vaisala_frequency = brunt_vaisala_frequency
+        self.gw_std_fluctuation = gw_std_fluctuation
         if apply_gravity_waves:
             # Initialize underlying representation
             self.gw_temperature_tendency = 0.0
-            # Per Kärcher and Podglajen (2019), the autocorrelation time of gravity wave-induced temperature fluctuations
-            # is on the order of 0.5 / N, where N is the Brunt-Vaisala frequency. This is consistent with the idea that the
-            # temperature fluctuations are driven by vertical motions, which have a characteristic timescale of 1/N. However
-            # Kärcher and Corcos (2025) (in the corrected version of the paper) note that the autocorrelation time should
-            # be half the buoyancy period, not 1/N.
-            self.gw_autocorrelation_time = 0.5 / brunt_vaisala_frequency
-            # Earth's rotational speed is 7.29e-5 rad/s
-            self.gw_mean_fluctuation = gw_mean_fluctuation
+            # Per Kärcher and Corcos (2025, corrected Apr 2026; Section 3.2.2), the autocorrelation
+            # time of gravity wave-induced temperature fluctuations is half the buoyancy period:
+            # t_auto = 0.5 * (2*pi / N) = pi / N.
+            self.gw_autocorrelation_time = np.pi / brunt_vaisala_frequency
+            # The Laplacian (double-sided exponential) distribution is parameterized by its
+            # standard deviation sigma_w = gw_std_fluctuation, so the Laplace scale parameter
+            # (mean absolute deviation w_bar) is sigma_w / sqrt(2).
+            self.gw_laplace_scale = gw_std_fluctuation / np.sqrt(2.0)
             self.gw_forcing_function = self.stochastic_gw_forcing
-            self.gw_source = lambda: scipy.stats.laplace.rvs(0.0,self.gw_mean_fluctuation,random_state=self.rng)
+            if self.gw_laplace_scale > 0.0:
+                self.gw_source = lambda: scipy.stats.laplace.rvs(0.0, self.gw_laplace_scale, random_state=self.rng)
+            else:
+                self.gw_source = lambda: 0.0
             self.fluctuation_magnitude = None
         else:
             self.gw_forcing_function = lambda *args: None
@@ -140,9 +153,9 @@ class met_obj:
     def latitude(self, val):
         # Expects latitude to be in degrees
         self.__latitude = val
-        # f = 2 * Omega * sin(latitude)
+        # f = |2 * Omega * sin(latitude)| (magnitude used for low-frequency GW damping)
         # Omega = 7.2921e-5 rad/s
-        self.coriolis_frequency = 2.0 * 7.2921e-5 * np.sin(np.radians(val))
+        self.coriolis_frequency = 2.0 * 7.2921e-5 * np.abs(np.sin(np.radians(val)))
 
     @property
     def name(self):
@@ -201,7 +214,8 @@ class met_obj:
 
     def draw_stochastic_gw_forcing(self, t: datetime):
         self.fluctuation_magnitude = self.gw_source()
-        self.T_tendency_gravity_waves = -1.0 * ((self.coriolis_frequency * self.T_offset_gravity_waves + 10.0e-3 * self.fluctuation_magnitude)/
+        gamma_dry = g0 / cp_air # Dry adiabatic lapse rate, K/m (~9.77e-3 K/m)
+        self.T_tendency_gravity_waves = -1.0 * ((self.coriolis_frequency * self.T_offset_gravity_waves + gamma_dry * self.fluctuation_magnitude)/
                                                 (1.0 + self.coriolis_frequency*self.gw_autocorrelation_time))
         self.last_gw_update = t
 
