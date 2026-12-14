@@ -1056,8 +1056,8 @@ class SplitAdvectionDiffusion2D:
                 i_end = min(factor * (i + 1), self.nx_active)
                 u_coarse[i, :] = np.mean(u_current[i_start:i_end, :], axis=0)
         
-        # Coarsen velocity field
-        nx_max_new = self.nx_max // factor
+        # Coarsen velocity field (use ceiling/max so odd nx_max does not fall below nx_new)
+        nx_max_new = max(int(np.ceil(self.nx_max / factor)), nx_new)
         
         u_face_coarse = np.zeros((nx_max_new+1, self.ny_max))
         for i in range(min(nx_max_new+1, nx_new+1)):
